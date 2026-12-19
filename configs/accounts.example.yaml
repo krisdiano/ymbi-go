@@ -1,0 +1,7 @@
+accounts:
+  - username: admin
+    password: ""
+    role: admin
+  - username: super
+    password: ""
+    role: super

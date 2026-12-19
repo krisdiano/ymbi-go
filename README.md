@@ -1,0 +1,119 @@
+# YMBI Go
+
+Go 1.25.5、Gin、sqlx 和 DuckDB。模块路径为 `github.com/krisdiano/ymbi-go`。提供 16 个 HTTP 接口，沿用 DuckDB 和 Nginx 的 `/api/` 路径。接口字段有变更，必须配套发布新版 Vue 前端。进程启动时加载 YAML，配置中相对路径相对于配置文件所在目录。
+
+## 接口变更
+
+完整请求和响应示例见 [HTTP 接口手册](docs/http-api.md)。旧客户端无法直接使用新版响应。
+
+- 会话权限字段改为 `can_write`。销售导入结果从 `missing_dates` 判断是否有空洞。
+- `GET /api/dimensions` 统一提供商品和渠道选项。商品及商品组成员统一为 `{id, name}`。商品组列表只返回 `items`。
+- 商品预览和达成预览支持分别传入 `previous`、`year_ago` 指定环比和同比日期范围。未指定的对比区间自动跟随本期，响应中的 `periods` 返回实际采用的日期。
+- 经营分析返回 `summary`、`channels[].products` 及周期信息。趋势查询用 `channels: [{level1, level2}]` 传渠道，返回 `items`，按月聚合并使用 `status` 标记月份。
+- 查询目标、保存目标、上传目标和达成预览都要求传入 `month`（`YYYY-MM`）。查询目标同时返回 `available_months`。目标保存使用 `group_id` 和 `group_name`，只返回本次提交的记录。目标导入返回统计信息，列表通过 GET 刷新。预览使用 `status`、`total_count` 和 `channels[].type`。
+
+## 代码结构
+
+- `cmd/server` 负责启动、依赖注入和优雅关闭。
+- `internal/app` 负责 Gin 路由、Cookie、来源与权限校验、请求解析和 CSV 列映射。
+- `internal/service` 编排登录、导入、经营分析、趋势、商品组及目标业务，决定事务范围。
+- `internal/module` 计算周期、日期缺口、增长率、指标聚合和按时间进度的达成情况。
+- `internal/domain` 定义业务模型、查询和事务接口。
+- `internal/infra` 实现 DuckDB、sqlx、会话、维度缓存及 Appender。启动时使用嵌入的 schema.sql 建立缺失的表。
+- `deploy` 包含 systemd unit、发布包 Makefile 和安装脚本。
+
+## 本地开发
+
+需要 Go 1.25.5 或更高版本和 CGO 编译环境。macOS 可使用 Xcode Command Line Tools。
+
+```bash
+cd ~/bi/ymbi-go
+cp -n configs/accounts.example.yaml configs/accounts.yaml
+chmod 600 configs/accounts.yaml
+vim configs/accounts.yaml
+make build
+./output/ymbi-go --config configs/config.yaml --check-config
+./output/ymbi-go --config configs/config.yaml
+```
+
+账号模板中的密码必须自行填写。只有 super 能导入和修改业务数据。默认会话 72 小时，监听 127.0.0.1:8001。默认使用独立的 data/sales.duckdb。敏感的本机配置请使用 configs/local.yaml 并通过 --config 指定。不要把真实密码或 SQL token 写进受版本控制的文件。
+
+```bash
+make test
+make smoke
+BI_TEST_LARGE=1 BI_V2_DLL="$PWD/../bi-backend-v2/bin/Debug/net10.0/BiBackend.dll" make smoke
+```
+
+HTTP 测试仅需 Python 3 标准库，使用临时账号、数据库和端口。最后一行可选，需要本地已编译 V2 和 dotnet，增加大文件覆盖导入和两版 34 组按新版结构转换后的业务结果对比。
+
+## 在服务器编译和部署
+
+在运行服务的 Linux 服务器上使用普通用户 `ymbjyx` 执行。需要 systemd、Go 1.25.5 或更高版本、GCC 和 G++。首次构建需要能够下载 Go 模块。Ubuntu 环境可这样准备。
+
+```bash
+sudo apt update
+sudo apt install -y git build-essential curl openssl util-linux ca-certificates
+go version
+```
+
+在服务器上将源码放在 `~/bi/ymbi-go`。使用 Git 时从实际托管该源码的仓库克隆，在包含 `go.mod` 和 `Makefile` 的目录执行以下命令。若从 V2 切换，请先按下一节备份并复制数据库。
+
+```bash
+cd ~/bi/ymbi-go
+make deploy ORIGIN=http://183.11.220.32:6789
+make status
+curl -i http://127.0.0.1:8001/api/auth/session
+```
+
+`make deploy` 自动运行 `make release`，使用当前机器的 Go 和 C/C++ 编译器生成发布包，随后调用 sudo 安装并重启服务。源码目录下用普通用户运行 make，避免以 root 身份下载依赖。只想打包可单独执行 `make release`。例如在 Linux amd64 上会生成 `output/ymbi-go-linux-amd64-YYYYMMdd.tar.gz` 及同名目录。直接部署无需解压。保留发布包中的安装入口，仍可在同平台解压后执行 `sudo make deploy`。
+
+首次安装 ORIGIN 应与浏览器地址栏的协议、主机及端口完全一致，不带路径。未登录的健康检查预期返回 401。已有账号和配置文件会保留。首次没有账号文件时生成 admin 和 super 随机密码，使用 `sudo cat /etc/ymbi-go/accounts.yaml` 在服务器查看。
+
+- 可执行文件位于 /opt/bi/ymbi-go/ymbi-go
+- 配置位于 /etc/ymbi-go/config.yaml，账号位于 /etc/ymbi-go/accounts.yaml
+- 默认数据库位于 /var/lib/ymbi-go/sales.duckdb
+- 服务位于 /etc/systemd/system/ymbi-go.service
+
+## 首次从 V2 切换
+
+部署脚本不会自动停止 V2 或复制生产数据。请先核对 V2 实际数据库路径、账号、来源列表和 SQL 查询配置。两个进程不能同时写同一个 DuckDB 文件。停止 V2 后备份数据库及存在的 WAL，保留原库以便切回。以下命令仅适用于 V2 使用 /var/lib/bi/sales.duckdb 且目标目录尚未部署的情况，在源码目录执行。
+
+```bash
+(
+set -eu
+src=/var/lib/bi/sales.duckdb
+dst=/var/lib/ymbi-go/sales.duckdb
+sudo test -f "$src"
+sudo test ! -e "$dst"
+sudo test ! -e "$dst.wal"
+sudo systemctl stop bi-v2.service
+sudo install -d -m 700 -o ymbjyx /var/lib/ymbi-go
+sudo install -m 600 -o ymbjyx "$src" "$dst"
+if sudo test -f "$src.wal"; then
+  sudo install -m 600 -o ymbjyx "$src.wal" "$dst.wal"
+fi
+make deploy ORIGIN=http://183.11.220.32:6789
+)
+```
+
+需要沿用 V2 账号时，可在首次部署前把原账号配置按模板放到 /etc/ymbi-go/accounts.yaml，确保 ymbjyx 可读。校验登录、数据概览、商品组和目标后，再停用 V2 开机启动。若需要切回，应先停止 ymbi-go，核对切换后产生的新增数据，再启用 V2。
+
+## 后续升级
+
+**首次升级到月度快照版本前请停服，备份配置指定的 DuckDB 文件及存在的 WAL，配套更新前端。** 首次启动会在事务中重建旧的 `monthly_targets`，把原有目标归入 `2026-12-01`。新增的 `biz_month_date` 为 DATE，仅接受自然月首日，联合主键为月份、二级渠道、商品组 ID。之后启动不会重复迁移。旧程序无法区分月份，回退旧版本要同步恢复升级前的数据库，切勿让旧程序写入升级后的数据库。
+
+`monthly_target_catalogs` 保存每月首次写入时的商品组名称、成员及渠道组合。旧目标使用升级时的商品组。销售数据仍按查询时的记录计算。设置目标时选择空白月份，即可套用已有月份、编辑并保存。不会回写来源月。CSV 仍为无表头六列。
+
+在已配置远端的 Git 工作目录中执行以下命令。如果使用源码包，直接在新源码目录执行 `make upgrade`，跳过 git pull。
+
+```bash
+cd ~/bi/ymbi-go
+git pull --ff-only && make upgrade
+make status
+```
+
+`make upgrade` 与 `make deploy` 一样会先在本机编译。升级只更换程序和服务文件。配置和数据库不覆盖。程序与 unit 会留在 /opt/bi/ymbi-go/previous.*。重启或健康检查失败时尝试自动恢复上一版程序和 unit，不回滚数据库。首次安装没有上一版可恢复。可通过 `make logs` 查看日志。
+
+变更配置或新增允许来源后执行 `sudo systemctl restart ymbi-go.service`。若使用 HTTPS，设置 auth.cookie_secure 为 true。SQL 接口默认关闭，启用时需设置 sql_query.enabled 和独立 token。它能查询全库，建议限定可信访问来源。请求使用单条语句、只读事务、关闭外部访问、超时和返回行数限制。
+
+Nginx 可沿用 6789 到 127.0.0.1:8001 的反向代理，文件上限建议 110m，proxy_read_timeout 和 proxy_send_timeout 为 300s。导入支持 100 MiB，新增拒绝已有日期，覆盖仅替换文件中出现的日期。同一商品 ID 在文件内和已有记录中必须名称一致，允许多条同名销售记录。商品和渠道缓存按需刷新，默认最长滞后 5 分钟。

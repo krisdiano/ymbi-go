@@ -1,0 +1,18 @@
+[Unit]
+Description=YMBI Go API
+After=network.target
+
+[Service]
+Type=simple
+User=ymbjyx
+WorkingDirectory=/opt/bi/ymbi-go
+ExecStart=/opt/bi/ymbi-go/ymbi-go --config /etc/ymbi-go/config.yaml
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=45
+UMask=0077
+PrivateTmp=true
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

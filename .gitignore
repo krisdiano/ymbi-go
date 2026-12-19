@@ -1,0 +1,9 @@
+/configs/accounts.yaml
+/configs/local.yaml
+/data/
+/bin/
+/ymbi-go
+
+
+/output/
+*.swp
