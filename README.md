@@ -56,16 +56,18 @@ sudo apt install -y git build-essential curl openssl util-linux ca-certificates
 go version
 ```
 
-在服务器上将源码放在 `~/bi/ymbi-go`。使用 Git 时从实际托管该源码的仓库克隆，在包含 `go.mod` 和 `Makefile` 的目录执行以下命令。若从 V2 切换，请先按下一节备份并复制数据库。
+服务器源码目录为 `~/ymbi-go`。若尚未下载，可执行 `git clone https://github.com/krisdiano/ymbi-go.git ~/ymbi-go`。已有仓库直接进入目录。若从 V2 切换，请先按下一节备份并复制数据库。
 
 ```bash
-cd ~/bi/ymbi-go
-make deploy ORIGIN=http://183.11.220.32:6789
+cd ~/ymbi-go
+git pull --ff-only && make deploy ORIGIN=http://183.11.220.32:6789
 make status
 curl -i http://127.0.0.1:8001/api/auth/session
 ```
 
-`make deploy` 自动运行 `make release`，使用当前机器的 Go 和 C/C++ 编译器生成发布包，随后调用 sudo 安装并重启服务。源码目录下用普通用户运行 make，避免以 root 身份下载依赖。只想打包可单独执行 `make release`。例如在 Linux amd64 上会生成 `output/ymbi-go-linux-amd64-YYYYMMdd.tar.gz` 及同名目录。直接部署无需解压。保留发布包中的安装入口，仍可在同平台解压后执行 `sudo make deploy`。
+`make deploy` 和 `make upgrade` 使用当前用户在服务器上编译，将程序和配置模板写到 `output/release/`，再通过 sudo 运行安装脚本并检查服务。直接部署无需打包、上传或解压。编译失败时不会进入安装步骤。源码目录中无需在 make 前加 sudo。
+
+单独执行 `make` 只编译本机开发程序。仅在需要留存发布包时运行 `make release`，例如在 Linux amd64 上会生成 `output/ymbi-go-linux-amd64-YYYYMMdd.tar.gz`。发布包仍支持在同平台解压后执行 `sudo make deploy`。
 
 首次安装 ORIGIN 应与浏览器地址栏的协议、主机及端口完全一致，不带路径。未登录的健康检查预期返回 401。已有账号和配置文件会保留。首次没有账号文件时生成 admin 和 super 随机密码，使用 `sudo cat /etc/ymbi-go/accounts.yaml` 在服务器查看。
 
@@ -104,10 +106,10 @@ make deploy ORIGIN=http://183.11.220.32:6789
 
 `monthly_target_catalogs` 保存每月首次写入时的商品组名称、成员及渠道组合。旧目标使用升级时的商品组。销售数据仍按查询时的记录计算。设置目标时选择空白月份，即可套用已有月份、编辑并保存。不会回写来源月。CSV 仍为无表头六列。
 
-在已配置远端的 Git 工作目录中执行以下命令。如果使用源码包，直接在新源码目录执行 `make upgrade`，跳过 git pull。
+在服务器的 Git 工作目录中拉取代码并升级。
 
 ```bash
-cd ~/bi/ymbi-go
+cd ~/ymbi-go
 git pull --ff-only && make upgrade
 make status
 ```

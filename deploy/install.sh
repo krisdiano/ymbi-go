@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")"
+# A source checkout supplies the native build directory. An unpacked release is self-contained.
+artifacts=${1:-.}
+ORIGIN=${2:-${ORIGIN:-}}
 [[ "$EUID" == 0 ]] || { echo '请使用 sudo make deploy'; exit 1; }
 [[ "$(uname -s)" == 'Linux' ]] || { echo '需要 Linux 和 systemd'; exit 1; }
 user=ymbjyx
@@ -19,11 +22,11 @@ if [[ ! -e "$etc/config.yaml" ]]; then
   if [[ -n "${ORIGIN:-}" ]]; then
     [[ "$ORIGIN" =~ ^https?://[A-Za-z0-9.-]+(:[0-9]+)?$ ]] || { echo 'ORIGIN 需要包含协议和主机，不带路径';exit 1; }
     config=$(mktemp "$etc/.config.XXXXXX")
-    awk -v origin="$ORIGIN" '{print} $1=="allowed_origins:" {print "    - " origin}' config.example.yaml > "$config"
+    awk -v origin="$ORIGIN" '{print} $1=="allowed_origins:" {print "    - " origin}' "$artifacts/config.example.yaml" > "$config"
     install -o root -g "$group" -m 640 "$config" "$etc/config.yaml"
     rm -f "$config"
   else
-    install -o root -g "$group" -m 640 config.example.yaml "$etc/config.yaml"
+    install -o root -g "$group" -m 640 "$artifacts/config.example.yaml" "$etc/config.yaml"
   fi
 fi
 if [[ ! -e "$etc/accounts.yaml" ]]; then
@@ -41,7 +44,7 @@ if [[ ! -e "$etc/accounts.yaml" ]]; then
   install -o root -g "$group" -m 640 "$credentials" "$etc/accounts.yaml"
   echo "已生成随机账号密码，保存在 $etc/accounts.yaml"
 fi
-install -m 755 ymbi-go "$base/ymbi-go.new"
+install -m 755 "$artifacts/ymbi-go" "$base/ymbi-go.new"
 runuser -u "$user" -- "$base/ymbi-go.new" --config "$etc/config.yaml" --check-config
 port=$(runuser -u "$user" -- "$base/ymbi-go.new" --config "$etc/config.yaml" --print-port)
 if ! systemctl is-active --quiet ymbi-go.service && curl -s -o /dev/null --max-time 2 "http://127.0.0.1:$port/api/auth/session"; then
