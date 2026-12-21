@@ -36,6 +36,13 @@ func Router(cfg config.Config, svc *service.Service, auth *service.Auth, sql ser
 	api.POST("/auth/login", handle(a.login))
 	api.GET("/auth/session", handle(func(c *gin.Context) (any, error) { return c.MustGet("session"), nil }))
 	api.POST("/auth/logout", handle(a.logout))
+	api.GET("/accounts", handle(func(c *gin.Context) (any, error) {
+		items, err := auth.Accounts.List(c.Request.Context())
+		return gin.H{"items": items}, err
+	}))
+	api.POST("/accounts", handle(a.createAccount))
+	api.POST("/accounts/reset-password", handle(a.resetPassword))
+	api.POST("/accounts/delete", handle(a.deleteAccount))
 	api.GET("/dimensions", handle(func(c *gin.Context) (any, error) { return svc.Dimensions(c.Request.Context()) }))
 	api.GET("/overview", handle(func(c *gin.Context) (any, error) { return svc.Overview(c.Request.Context()) }))
 	api.POST("/analysis/query", handle(a.analysis))
@@ -83,6 +90,8 @@ func reject(c *gin.Context, err error) {
 		"FORBIDDEN":           403,
 		"INVALID_ORIGIN":      403,
 		"TARGET_MONTH_EXISTS": 409,
+		"ACCOUNT_EXISTS":      409,
+		"ACCOUNT_NOT_FOUND":   404,
 		"DATE_CONFLICT":       409,
 		"FILE_TOO_LARGE":      413,
 		"RATE_LIMITED":        429,
@@ -109,13 +118,9 @@ func (a *API) guard(c *gin.Context) {
 			reject(c, err)
 			return
 		}
-		if !session.CanWrite && c.Request.Method != "GET" {
-			switch path {
-			case "/api/analysis/query", "/api/trends/query", "/api/targets/preview", "/api/auth/logout":
-			default:
-				reject(c, domain.Fail("FORBIDDEN", "当前账号为只读。"))
-				return
-			}
+		if !session.CanWrite && !readRoute(c.Request.Method, path) {
+			reject(c, domain.Fail("FORBIDDEN", "当前账号为只读。"))
+			return
 		}
 		c.Set("session", session)
 	}
@@ -126,6 +131,46 @@ func (a *API) guard(c *gin.Context) {
 			return
 		}
 	}
+}
+
+func readRoute(method, path string) bool {
+	switch method {
+	case http.MethodGet:
+		switch path {
+		case "/api/auth/session", "/api/accounts", "/api/dimensions", "/api/overview", "/api/product-groups", "/api/targets":
+			return true
+		}
+	case http.MethodPost:
+		switch path {
+		case "/api/analysis/query", "/api/trends/query", "/api/targets/preview", "/api/auth/logout":
+			return true
+		}
+	}
+	return false
+}
+
+func (a *API) createAccount(c *gin.Context) (any, error) {
+	var input struct{ Username, Password, Role string }
+	if err := bind(c, &input, 4096); err != nil {
+		return nil, err
+	}
+	return nil, a.auth.Create(c.Request.Context(), input.Username, input.Role, input.Password)
+}
+
+func (a *API) deleteAccount(c *gin.Context) (any, error) {
+	var input struct{ Username string }
+	if err := bind(c, &input, 4096); err != nil {
+		return nil, err
+	}
+	return nil, a.auth.Delete(c.Request.Context(), input.Username)
+}
+
+func (a *API) resetPassword(c *gin.Context) (any, error) {
+	var input struct{ Username, Password string }
+	if err := bind(c, &input, 4096); err != nil {
+		return nil, err
+	}
+	return nil, a.auth.Reset(c.Request.Context(), input.Username, input.Password)
 }
 
 func bind(c *gin.Context, v any, limit int64) error {

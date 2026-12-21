@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"crypto/md5"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -11,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/krisdiano/ymbi-go/internal/domain"
 )
@@ -21,12 +24,13 @@ type attempts struct {
 }
 
 type Auth struct {
-	Sessions    domain.Sessions
-	Accounts    map[string]string
-	TTL, Window time.Duration
-	Max         int
-	mu          sync.Mutex
-	failures    map[string]attempts
+	Accounts      domain.Accounts
+	SuperPassword string
+	Salt          string
+	TTL, Window   time.Duration
+	Max           int
+	mu            sync.Mutex
+	failures      map[string]attempts
 }
 
 func hash(v string) string { b := sha256.Sum256([]byte(v)); return hex.EncodeToString(b[:]) }
@@ -35,9 +39,24 @@ func equal(a, b string) bool {
 	return subtle.ConstantTimeCompare(x[:], y[:]) == 1
 }
 
-func (a *Auth) verify(ip, user, password string) error {
-	a.mu.Lock()
-	defer a.mu.Unlock()
+// PasswordDigest implements the configured BI account format. Session tokens use SHA-256.
+func PasswordDigest(password, salt string) string {
+	sum := md5.Sum([]byte(password + salt))
+	return hex.EncodeToString(sum[:])
+}
+
+func (a *Auth) authenticate(ctx context.Context, user, password string) (string, bool, error) {
+	if user == "super" {
+		return "super", equal(a.SuperPassword, password), nil
+	}
+	account, err := a.Accounts.Lookup(ctx, user)
+	if err != nil {
+		return "", false, err
+	}
+	return account.Role, account.Role != "super" && equal(account.Digest, PasswordDigest(password, a.Salt)), nil
+}
+
+func (a *Auth) verify(ctx context.Context, ip, user, password string) (string, error) {
 	if a.failures == nil {
 		a.failures = map[string]attempts{}
 	}
@@ -49,50 +68,114 @@ func (a *Auth) verify(ip, user, password string) error {
 	}
 	v := a.failures[ip]
 	if v.count >= a.Max {
-		return domain.Fail("RATE_LIMITED", "尝试过于频繁，请稍后重试。")
+		return "", domain.Fail("RATE_LIMITED", "尝试过于频繁，请稍后重试。")
 	}
-	if !equal(a.Accounts[user], password) || password == "" {
+	role, valid, err := a.authenticate(ctx, user, password)
+	if err != nil {
+		return "", err
+	}
+	if !valid || password == "" {
 		if v.count == 0 {
 			v.since = now
 		}
 		v.count++
 		a.failures[ip] = v
-		return domain.Fail("INVALID_CREDENTIALS", "账号或密码错误。")
+		return "", domain.Fail("INVALID_CREDENTIALS", "账号或密码错误。")
 	}
 	delete(a.failures, ip)
-	return nil
+	return role, nil
 }
 
 func (a *Auth) Login(ctx context.Context, ip, user, password, old string) (domain.Session, string, error) {
-	if err := a.verify(ip, user, password); err != nil {
+	// Keep verification and session creation atomic with respect to password resets.
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	role, err := a.verify(ctx, ip, user, password)
+	if err != nil {
 		return domain.Session{}, "", err
 	}
 	var data [32]byte
 	rand.Read(data[:])
 	token := base64.RawURLEncoding.EncodeToString(data[:])
 	now := time.Now()
-	v := domain.Session{Username: user, Expires: now.Add(a.TTL).Unix(), CanWrite: user == "super"}
-	return v, token, a.Sessions.Replace(ctx, hash(old), hash(token), v, now.Unix())
+	v := domain.Session{Username: user, Expires: now.Add(a.TTL).Unix(), Role: role}
+	permissions(&v)
+	return v, token, a.Accounts.Replace(ctx, hash(old), hash(token), v, now.Unix())
 }
 
 func (a *Auth) Session(ctx context.Context, token string) (domain.Session, error) {
 	var v domain.Session
 	if token != "" && len(token) <= 128 {
 		var err error
-		v, err = a.Sessions.Find(ctx, hash(token), time.Now().Unix())
+		v, err = a.Accounts.Find(ctx, hash(token), time.Now().Unix())
 		if err != nil {
 			return v, err
 		}
 	}
-	if _, ok := a.Accounts[v.Username]; !ok {
+	if v.Username == "super" {
+		v.Role = "super"
+	}
+	if !permissions(&v) {
 		return v, domain.Fail("UNAUTHENTICATED", "请先登录。")
 	}
-	v.CanWrite = v.Username == "super"
 	return v, nil
 }
 
 func (a *Auth) Logout(ctx context.Context, token string) error {
-	return a.Sessions.Logout(ctx, hash(token))
+	return a.Accounts.Logout(ctx, hash(token))
+}
+
+func permissions(v *domain.Session) bool {
+	v.CanWrite = v.Username == "super" && v.Role == "super"
+	v.CanRead = v.CanWrite || v.Role == "operator" || v.Role == "viewer"
+	v.CanExport = v.CanWrite || v.Role == "operator"
+	return v.CanRead
+}
+
+func validPassword(password string) error {
+	if strings.TrimSpace(password) == "" || utf8.RuneCountInString(password) < 8 || utf8.RuneCountInString(password) > 128 {
+		return domain.Invalid("密码需为 8 至 128 个字符，不能全为空格。")
+	}
+	return nil
+}
+
+func (a *Auth) Create(ctx context.Context, user, role, password string) error {
+	user = strings.TrimSpace(user)
+	if !manageable(user) || utf8.RuneCountInString(user) > 64 || strings.IndexFunc(user, unicode.IsControl) >= 0 {
+		return domain.Invalid("请输入有效的非 super 账号，最多 64 个字符。")
+	}
+	if role != "viewer" && role != "operator" {
+		return domain.Invalid("请选择 viewer 或 operator 角色。")
+	}
+	if err := validPassword(password); err != nil {
+		return err
+	}
+	return a.Accounts.Create(ctx, domain.Credential{Account: domain.Account{Username: user, Role: role}, Digest: PasswordDigest(password, a.Salt)})
+}
+
+func manageable(user string) bool {
+	return strings.TrimSpace(user) != "" && !strings.EqualFold(strings.TrimSpace(user), "super")
+}
+
+func (a *Auth) Delete(ctx context.Context, user string) error {
+	if !manageable(user) {
+		return domain.Invalid("请选择可管理的账号。")
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.Accounts.Delete(ctx, user)
+}
+
+func (a *Auth) Reset(ctx context.Context, user, password string) error {
+	if !manageable(user) {
+		return domain.Invalid("请选择可管理的账号。")
+	}
+	if err := validPassword(password); err != nil {
+		return err
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.Accounts.Reset(ctx, user, PasswordDigest(password, a.Salt))
 }
 
 type SQL struct {

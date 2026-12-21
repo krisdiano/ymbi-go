@@ -1,7 +1,7 @@
 accounts:
-  - username: admin
+  - username: operator
     password: ""
-    role: admin
+    role: operator
   - username: super
     password: ""
     role: super

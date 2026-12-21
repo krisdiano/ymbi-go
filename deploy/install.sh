@@ -29,24 +29,39 @@ if [[ ! -e "$etc/config.yaml" ]]; then
     install -o root -g "$group" -m 640 "$artifacts/config.example.yaml" "$etc/config.yaml"
   fi
 fi
-if [[ ! -e "$etc/accounts.yaml" ]]; then
+# Fill only an absent salt or the empty template, never rotate an existing one.
+config_path="$etc/config.yaml"
+pending=""
+if ! grep -Eq '^[[:space:]]+salt:' "$config_path" || grep -Eq '^  salt: ""$' "$config_path"; then
+  pending=$(mktemp "$etc/.new-config.XXXXXX")
+  chmod 640 "$pending"
+  chgrp "$group" "$pending"
+  openssl rand -hex 32 | awk '
+    NR==FNR {salt=$0; next}
+    /^  salt: ""$/ {next}
+    {print}
+    /^auth:[[:space:]]*$/ {printf "  salt: %c%s%c\n",34,salt,34}
+  ' - "$config_path" > "$pending"
+  config_path="$pending"
+fi
+if [[ ! -e "$etc/accounts.yaml" && ! -e "$data/sales.duckdb.auth.duckdb" ]]; then
   umask 077
   credentials=$(mktemp "$etc/.accounts.XXXXXX")
   trap 'rm -f "$credentials"' EXIT
-  admin_pw=$(openssl rand -hex 18)
+  operator_pw=$(openssl rand -hex 18)
   super_pw=$(openssl rand -hex 18)
-  for name in admin super; do
-    pw=$admin_pw
+  for name in operator super; do
+    pw=$operator_pw
     if [[ "$name" == super ]]; then pw=$super_pw; fi
-    if [[ "$name" == admin ]]; then echo 'accounts:'; fi
+    if [[ "$name" == operator ]]; then echo 'accounts:'; fi
     printf '  - username: %s\n    password: "%s"\n    role: %s\n' "$name" "$pw" "$name"
   done > "$credentials"
   install -o root -g "$group" -m 640 "$credentials" "$etc/accounts.yaml"
   echo "已生成随机账号密码，保存在 $etc/accounts.yaml"
 fi
 install -m 755 "$artifacts/ymbi-go" "$base/ymbi-go.new"
-runuser -u "$user" -- "$base/ymbi-go.new" --config "$etc/config.yaml" --check-config
-port=$(runuser -u "$user" -- "$base/ymbi-go.new" --config "$etc/config.yaml" --print-port)
+runuser -u "$user" -- "$base/ymbi-go.new" --config "$config_path" --check-config
+port=$(runuser -u "$user" -- "$base/ymbi-go.new" --config "$config_path" --print-port)
 if ! systemctl is-active --quiet ymbi-go.service && curl -s -o /dev/null --max-time 2 "http://127.0.0.1:$port/api/auth/session"; then
   echo "端口 $port 已被占用，请先确认旧服务已停止";exit 1
 fi
@@ -57,6 +72,10 @@ rollback() {
   trap - ERR
   echo "部署失败，检查 journalctl -u ymbi-go.service"
   systemctl stop ymbi-go.service || true
+  if [[ -f "$backup/config.yaml" ]]; then
+    cp -p "$etc/config.yaml" "$backup/config-with-salt.yaml"
+    cp -p "$backup/config.yaml" "$etc/config.yaml"
+  fi
   if [[ -f "$backup/ymbi-go" && -f "$backup/ymbi-go.service" ]]; then
     install -m 755 "$backup/ymbi-go" "$base/ymbi-go"
     install -m 644 "$backup/ymbi-go.service" "$unit"
@@ -66,6 +85,10 @@ rollback() {
   fi
   exit 1
 }
+if [[ -n "$pending" ]]; then
+  cp -p "$etc/config.yaml" "$backup/config.yaml"
+  mv -f "$pending" "$etc/config.yaml"
+fi
 trap rollback ERR
 mv -f "$base/ymbi-go.new" "$base/ymbi-go"
 install -m 644 ymbi-go.service "$unit"

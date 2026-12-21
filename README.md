@@ -1,12 +1,12 @@
 # YMBI Go
 
-Go 1.25.5、Gin、sqlx 和 DuckDB。模块路径为 `github.com/krisdiano/ymbi-go`。提供 16 个 HTTP 接口，沿用 DuckDB 和 Nginx 的 `/api/` 路径。接口字段有变更，必须配套发布新版 Vue 前端。进程启动时加载 YAML，配置中相对路径相对于配置文件所在目录。
+Go 1.25.5、Gin、sqlx 和 DuckDB。模块路径为 `github.com/krisdiano/ymbi-go`。提供 20 个 HTTP 接口，沿用 DuckDB 和 Nginx 的 `/api/` 路径。接口字段有变更，必须配套发布新版 Vue 前端。进程启动时加载 YAML，配置中相对路径相对于配置文件所在目录。
 
 ## 接口变更
 
 完整请求和响应示例见 [HTTP 接口手册](docs/http-api.md)。旧客户端无法直接使用新版响应。
 
-- 会话权限字段改为 `can_write`。销售导入结果从 `missing_dates` 判断是否有空洞。
+- 会话返回 `role`、`can_read`、`can_write` 和 `can_export`。销售导入结果从 `missing_dates` 判断是否有空洞。
 - `GET /api/dimensions` 统一提供商品和渠道选项。商品及商品组成员统一为 `{id, name}`。商品组列表只返回 `items`。
 - 商品预览和达成预览支持分别传入 `previous`、`year_ago` 指定环比和同比日期范围。未指定的对比区间自动跟随本期，响应中的 `periods` 返回实际采用的日期。
 - 经营分析返回 `summary`、`channels[].products` 及周期信息。趋势查询用 `channels: [{level1, level2}]` 传渠道，返回 `items`，按月聚合并使用 `status` 标记月份。
@@ -31,9 +31,11 @@ cd ~/bi/ymbi-go
 cp -n configs/accounts.example.yaml configs/accounts.yaml
 chmod 600 configs/accounts.yaml
 vim configs/accounts.yaml
+test -e configs/local.yaml || sed "s/  salt: \"\"/  salt: \"$(openssl rand -hex 32)\"/" configs/config.yaml > configs/local.yaml
+chmod 600 configs/local.yaml
 make build
-./output/ymbi-go --config configs/config.yaml --check-config
-./output/ymbi-go --config configs/config.yaml
+./output/ymbi-go --config configs/local.yaml --check-config
+./output/ymbi-go --config configs/local.yaml
 ```
 
 账号模板中的密码必须自行填写。只有 super 能导入和修改业务数据。默认会话 72 小时，监听 127.0.0.1:8001。默认使用独立的 data/sales.duckdb。敏感的本机配置请使用 configs/local.yaml 并通过 --config 指定。不要把真实密码或 SQL token 写进受版本控制的文件。
@@ -69,12 +71,20 @@ curl -i http://127.0.0.1:8001/api/auth/session
 
 单独执行 `make` 只编译本机开发程序。仅在需要留存发布包时运行 `make release`，例如在 Linux amd64 上会生成 `output/ymbi-go-linux-amd64-YYYYMMdd.tar.gz`。发布包仍支持在同平台解压后执行 `sudo make deploy`。
 
-首次安装 ORIGIN 应与浏览器地址栏的协议、主机及端口完全一致，不带路径。未登录的健康检查预期返回 401。已有账号和配置文件会保留。首次没有账号文件时生成 admin 和 super 随机密码，使用 `sudo cat /etc/ymbi-go/accounts.yaml` 在服务器查看。
+首次安装 ORIGIN 应与浏览器地址栏的协议、主机及端口完全一致，不带路径。未登录的健康检查预期返回 401。已有账号和配置文件会保留。首次没有账号文件时生成 operator 和 super 随机密码，使用 `sudo cat /etc/ymbi-go/accounts.yaml` 在服务器查看。
 
 - 可执行文件位于 /opt/bi/ymbi-go/ymbi-go
-- 配置位于 /etc/ymbi-go/config.yaml，账号位于 /etc/ymbi-go/accounts.yaml
+- 配置位于 /etc/ymbi-go/config.yaml，super 和初始账号配置位于 /etc/ymbi-go/accounts.yaml
 - 默认数据库位于 /var/lib/ymbi-go/sales.duckdb
 - 服务位于 /etc/systemd/system/ymbi-go.service
+
+## 账号管理与升级
+
+- super 始终从 `accounts.yaml` 认证。必须保留此配置，账号管理页不可查看或修改 super。普通账号由独立 DuckDB 文件中的 `auth_accounts` 表管理，默认文件为 `/var/lib/ymbi-go/sales.duckdb.auth.duckdb`，不挂载到 SQL 查询库。
+- 首次启动仅导入一次非 super 配置账号。旧角色 admin 或未指定角色的普通账号转为 operator，用户名和密码不变。登录验证后建议从 YAML 清除普通账号的明文条目，保留 super。此后在「账号管理」新增、重置或删除。重启不会还原旧密码或被删除的账号。首次切换后用户需要重新登录。
+- 所有登录账号均可查看普通账号和角色。只有 super 能新增、重置和删除。viewer 只读，operator 另可使用前端 CSV 导出。前端隐藏并拦截导出操作，用户仍能复制已返回的查询数据。SQL 查询使用独立 token。
+- 部署脚本在旧配置缺少 `auth.salt` 或默认模板为空时生成一次随机值。手工部署时请自行设置，勿提交到 Git。普通账号摘要格式为 `MD5(UTF-8(password + salt))` 的小写十六进制。固定盐 MD5 抗离线猜测能力弱。公网使用 HTTPS，并保护好配置和备份。
+- 备份时停服，保留业务库、账号库及各自的 WAL、`config.yaml` 和 `accounts.yaml`。请勿单独替换 salt，值不匹配会阻止启动。回滚到旧程序前检查旧版的账号配置，旧版不识别新账号库。若首次升级失败并自动回退，已生成的 salt 保存在对应 `previous.*/config-with-salt.yaml`，重试前恢复该配置。
 
 ## 首次从 V2 切换
 
@@ -114,7 +124,7 @@ git pull --ff-only && make upgrade
 make status
 ```
 
-`make upgrade` 与 `make deploy` 一样会先在本机编译。升级只更换程序和服务文件。配置和数据库不覆盖。程序与 unit 会留在 /opt/bi/ymbi-go/previous.*。重启或健康检查失败时尝试自动恢复上一版程序和 unit，不回滚数据库。首次安装没有上一版可恢复。可通过 `make logs` 查看日志。
+`make upgrade` 与 `make deploy` 一样会先在本机编译。升级时更换程序和服务文件，按需补充 auth.salt，保留已有配置值和数据库。程序与 unit 会留在 /opt/bi/ymbi-go/previous.*。重启或健康检查失败时尝试自动恢复上一版程序和 unit，不回滚数据库。首次安装没有上一版可恢复。可通过 `make logs` 查看日志。
 
 变更配置或新增允许来源后执行 `sudo systemctl restart ymbi-go.service`。若使用 HTTPS，设置 auth.cookie_secure 为 true。SQL 接口默认关闭，启用时需设置 sql_query.enabled 和独立 token。它能查询全库，建议限定可信访问来源。请求使用单条语句、只读事务、关闭外部访问、超时和返回行数限制。
 

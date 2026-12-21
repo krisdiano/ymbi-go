@@ -8,7 +8,7 @@ with tempfile.TemporaryDirectory() as temp:
     env=os.environ.copy()
     log=open(temp/'server.log','w+')
     cfg=temp/'config.yaml'
-    cfg.write_text((root/'configs/config.yaml').read_text().replace('../data/sales.duckdb',str(temp/'test.duckdb')).replace('accounts.yaml',str(accounts)).replace('port: 8001',f'port: {port}').replace('enabled: false','enabled: true').replace('token: ""','token: http-only-test-token').replace('max_rows: 10000','max_rows: 2').replace('timeout: 30s','timeout: 1s'))
+    cfg.write_text((root/'configs/config.yaml').read_text().replace('../data/sales.duckdb',str(temp/'test.duckdb')).replace('salt: ""','salt: smoke-test-only').replace('accounts.yaml',str(accounts)).replace('port: 8001',f'port: {port}').replace('enabled: false','enabled: true').replace('token: ""','token: http-only-test-token').replace('max_rows: 10000','max_rows: 2').replace('timeout: 30s','timeout: 1s'))
     proc=subprocess.Popen([str(root/'output/ymbi-go'),'--config',str(cfg)],cwd=root,env=env,stdout=log,stderr=log)
     base=f'http://127.0.0.1:{port}'
     def client(): return urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
@@ -45,6 +45,54 @@ with tempfile.TemporaryDirectory() as temp:
         assert call('/api/auth/login',{'username':'super','password':'test-super'})[0]==200
         assert call('/api/auth/session')[1]['can_write'] is True
         assert call('/api/auth/login',{'username':'admin','password':'test-admin'},admin_client)[0]==200
+        assert call('/api/auth/session',opener=admin_client)[1]['can_export'] is True
+        assert call('/api/accounts',opener=client())[0]==401
+        assert call('/api/accounts')[1]=={'items':[{'username':'admin','role':'operator'}]}
+        viewer=client()
+        another=client()
+        new_user=dict(username='read1',password='temp-password',role='viewer')
+        reset=dict(username='read1',password='next-password')
+        assert call('/api/accounts',new_user)[0]==204
+        assert call('/api/accounts',new_user)[0]==409
+        for invalid in [dict(username=None),dict(username='   '),dict(username='super'),dict(username=' Super '),dict(username='read2',role='super'),dict(username='read2',role='admin'),dict(username='other',password='abc')]:
+            assert call('/api/accounts',{**new_user,**invalid})[0]==400
+        assert call('/api/accounts/reset-password',dict(reset,username='super'))[0]==400
+        assert call('/api/accounts/reset-password',dict(reset,username='missing'))[0]==404
+        login=dict(username='read1',password='temp-password')
+        for opener in [viewer,another]:
+            status,v=call('/api/auth/login',login,opener)
+            assert status==200 and v['role']=='viewer' and v['can_read'] and not v['can_write'] and not v['can_export']
+            assert call('/api/auth/session',opener=opener)[1]==v
+        for opener in [viewer,admin_client]:
+            assert call('/api/accounts',opener=opener)==(200,{'items':[{'username':'admin','role':'operator'},{'username':'read1','role':'viewer'}]})
+            assert call('/api/accounts',dict(new_user,username='other'),opener)[0]==403
+            assert call('/api/accounts/reset-password',reset,opener)[0]==403
+            assert call('/api/accounts/delete',dict(username='read1'),opener)[0]==403
+            for path in ['/api/import','/api/product-groups','/api/product-groups/id/delete','/api/targets','/api/targets/import']:
+                assert call(path,{},opener)[0]==403
+            assert call('/api/overview',opener=opener)[0]==200
+            assert call('/api/analysis/query',dict(start_date='2026-09-01',end_date='2026-09-30',scope='default',product_ids=[]),opener)[0]==200
+        assert call('/api/sql/query',dict(token='http-only-test-token',sql='SELECT * FROM auth_accounts'))[0]==400
+        assert call('/api/accounts/reset-password',reset)[0]==204
+        for opener in [viewer,another]:
+            assert call('/api/auth/session',opener=opener)[0]==401
+        assert call('/api/auth/login',login,viewer)[0]==401
+        assert call('/api/auth/login',reset,viewer)[0]==200
+        assert call('/api/auth/logout',{},viewer)[0]==200
+        assert call('/api/accounts',dict(new_user, username='ops2',role='operator'))[0]==204
+        status,roles=call('/api/auth/login',dict(login,username='ops2'),viewer)
+        assert status==200 and roles['role']=='operator' and roles['can_export'] and not roles['can_write']
+        assert call('/api/accounts/reset-password',reset,viewer)[0]==403
+        assert call('/api/accounts/delete',dict(username='super'))[0]==400
+        delete=dict(username='ops2')
+        assert call('/api/auth/login',dict(login,username='ops2'),another)[0]==200
+        assert call('/api/accounts/delete',delete)[0]==204
+        assert call('/api/accounts/delete',delete)[0]==404
+        assert call('/api/auth/login',dict(login,username='ops2'),client())[0]==401
+        assert call('/api/accounts',dict(new_user,username='ops2'))[0]==204
+        for opener in [viewer,another]:
+            assert call('/api/auth/session',opener=opener)[0]==401
+        print("PASS: viewer and operator permissions, account list, creation, reset, revocation and SQL isolation")
         assert upload([row('2026/9/8')],opener=admin_client)[0]==403
         for path in ['/api/product-groups', '/api/product-groups/unknown/delete', '/api/targets', '/api/targets/import', '/api/targets/']:
             assert call(path,{},opener=admin_client)[0]==403,path
@@ -224,7 +272,7 @@ with tempfile.TemporaryDirectory() as temp:
                 for _ in range(200):
                     if proc.poll() is not None:raise RuntimeError('server stopped')
                     try:
-                        if call('/api/auth/session')[0]==200:return
+                        if call('/api/auth/login',{'username':'super','password':'test-super'})[0]==200:return
                     except OSError: pass
                     time.sleep(.1)
                 raise AssertionError('session not recovered')
@@ -238,6 +286,9 @@ with tempfile.TemporaryDirectory() as temp:
                 assert code==200 and want[0]==200,(path,code,want)
                 if path=='/api/auth/session':
                     v['can_write']=v.pop('can_import')
+                    for key in ('role','can_read','can_export','expires_at'):
+                        v.pop(key,None)
+                        want[1].pop(key,None)
                 if path=='/api/analysis/query':
                     v.pop('products');v.pop('product_ids')
                     v['summary']=v.pop('metrics')
@@ -313,7 +364,7 @@ with tempfile.TemporaryDirectory() as temp:
         assert status==413,(status,result)
         assert call('/api/auth/logout',{})[0]==200
         assert call('/api/overview')[0]==401
-        print('PASS: auth/origin/admin permissions; CSV encodings/dates/precision; append conflicts; atomic overwrite; overview; analysis comparisons/leap years; monthly channel zero fill; logout')
+        print('PASS: auth/origin/operator permissions; CSV encodings/dates/precision; append conflicts; atomic overwrite; overview; analysis comparisons/leap years; monthly channel zero fill; logout')
     except Exception:
         log.flush();log.seek(0); print(log.read()); raise
     finally: proc.terminate(); proc.wait(timeout=15); log.close()

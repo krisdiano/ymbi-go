@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"flag"
 	"fmt"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/krisdiano/ymbi-go/internal/app"
 	"github.com/krisdiano/ymbi-go/internal/config"
+	"github.com/krisdiano/ymbi-go/internal/domain"
 	"github.com/krisdiano/ymbi-go/internal/infra"
 	"github.com/krisdiano/ymbi-go/internal/service"
 )
@@ -60,7 +62,21 @@ func run() error {
 		return err
 	}
 	defer db.Close()
-	auth := &service.Auth{Sessions: db, Accounts: accounts, TTL: c.Auth.TTL, Max: c.Auth.Max, Window: c.Auth.Window}
+	var superPassword string
+	var seeds []domain.Credential
+	for _, a := range accounts {
+		if a.Username == "super" {
+			superPassword = a.Password
+			continue
+		}
+		seeds = append(seeds, domain.Credential{Account: domain.Account{Username: a.Username, Role: a.Role}, Digest: service.PasswordDigest(a.Password, c.Auth.Salt)})
+	}
+	users, err := infra.OpenAccounts(c.AuthPath(), fmt.Sprintf("%x", sha256.Sum256([]byte(c.Auth.Salt))), seeds)
+	if err != nil {
+		return err
+	}
+	defer users.Close()
+	auth := &service.Auth{Accounts: users, SuperPassword: superPassword, Salt: c.Auth.Salt, TTL: c.Auth.TTL, Max: c.Auth.Max, Window: c.Auth.Window}
 	query := service.SQL{DB: db, Timeout: c.SQL.Timeout, Max: c.SQL.Rows}
 	if c.SQL.Enabled {
 		query.Token = c.SQL.Token

@@ -14,13 +14,6 @@ CREATE TABLE IF NOT EXISTS daily_sales (
     net_delivered_amount DECIMAL(18, 2) NOT NULL
 );
 
--- Authentication sessions share the business database; expires_at is Unix seconds.
-CREATE TABLE IF NOT EXISTS auth_sessions (
-    token_hash VARCHAR PRIMARY KEY,
-    username VARCHAR NOT NULL,
-    expires_at BIGINT NOT NULL
-);
-
 CREATE TABLE IF NOT EXISTS product_groups (
     id VARCHAR PRIMARY KEY,
     name VARCHAR NOT NULL,

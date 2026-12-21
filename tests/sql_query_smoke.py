@@ -6,7 +6,7 @@ with tempfile.TemporaryDirectory(prefix='bi-sql-http-') as d:
  env=os.environ.copy()
  with (p/'log').open('w+') as log:
   cfg=p/'config.yaml'
-  cfg.write_text((root/'configs/config.yaml').read_text().replace('../data/sales.duckdb',str(p/'test.duckdb')).replace('accounts.yaml',str(accounts)).replace('port: 8001',f'port: {port}').replace('enabled: false','enabled: true').replace('token: ""','token: http-only-test-token').replace('max_rows: 10000','max_rows: 2').replace('timeout: 30s','timeout: 1s'))
+  cfg.write_text((root/'configs/config.yaml').read_text().replace('../data/sales.duckdb',str(p/'test.duckdb')).replace('salt: ""','salt: smoke-test-only').replace('accounts.yaml',str(accounts)).replace('port: 8001',f'port: {port}').replace('enabled: false','enabled: true').replace('token: ""','token: http-only-test-token').replace('max_rows: 10000','max_rows: 2').replace('timeout: 30s','timeout: 1s'))
   proc=subprocess.Popen([str(root/'output/ymbi-go'),'--config',str(cfg)],cwd=root,env=env,stdout=log,stderr=log)
   def call(body,path='/api/sql/query'):
    data=json.dumps(body).encode() if body is not None else None

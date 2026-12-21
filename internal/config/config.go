@@ -22,6 +22,7 @@ type Config struct {
 	}
 	Database struct{ Path string }
 	Auth     struct {
+		Salt    string        `yaml:"salt"`
 		File    string        `yaml:"accounts_file"`
 		TTL     time.Duration `yaml:"session_ttl"`
 		Max     int           `yaml:"max_failed_attempts"`
@@ -71,13 +72,13 @@ func decode(path string, dest any) error {
 	return nil
 }
 
-func Load(path string) (Config, map[string]string, error) {
+func Load(path string) (Config, []Seed, error) {
 	var c Config
 	if err := decode(path, &c); err != nil {
 		return c, nil, err
 	}
 	if c.Server.Port < 1 || c.Server.Port > 65535 || c.Server.Host == "" || c.Server.Read <= 0 || c.Server.Write <= 0 || c.Server.Shutdown <= 0 ||
-		c.Database.Path == "" || c.Auth.File == "" || c.Auth.TTL < time.Second || c.Auth.Max < 1 || c.Auth.Window <= 0 ||
+		c.Database.Path == "" || strings.TrimSpace(c.Auth.Salt) == "" || c.Auth.File == "" || c.Auth.TTL < time.Second || c.Auth.Max < 1 || c.Auth.Window <= 0 ||
 		c.Import.Size <= 0 || c.Import.Size > 1<<40 || c.Import.Batch < 1 || c.Cache.TTL <= 0 || c.Query.Days < 1 || c.Query.Months < 1 || c.Query.Products < 1 || c.Query.Zone == "" ||
 		(c.SQL.Enabled && (strings.TrimSpace(c.SQL.Token) == "" || c.SQL.Timeout <= 0 || c.SQL.Rows < 1)) || (c.Log.Format != "json" && c.Log.Format != "text") {
 		return c, nil, fmt.Errorf("配置不完整或参数超出范围，请检查 %s", path)
@@ -89,22 +90,36 @@ func Load(path string) (Config, map[string]string, error) {
 		return filepath.Join(filepath.Dir(path), p)
 	}
 	c.Database.Path = resolve(c.Database.Path)
-	var list struct {
-		Accounts []struct{ Username, Password, Role string }
-	}
-	if err := decode(resolve(c.Auth.File), &list); err != nil {
+	c.Auth.File = resolve(c.Auth.File)
+	var list struct{ Accounts []Seed }
+	if err := decode(c.Auth.File, &list); err != nil {
 		return c, nil, err
 	}
-	accounts := map[string]string{}
-	for _, a := range list.Accounts {
-		if strings.TrimSpace(a.Username) == "" || strings.TrimSpace(a.Password) == "" || accounts[a.Username] != "" ||
-			(a.Role != "" && a.Role != "admin" && a.Role != "super") || (a.Role != "" && (a.Role == "super") != (a.Username == "super")) {
+	seen := map[string]bool{}
+	for i := range list.Accounts {
+		a := &list.Accounts[i]
+		if a.Role == "" {
+			a.Role = "operator"
+			if a.Username == "super" {
+				a.Role = "super"
+			}
+		}
+		// V3 installations used admin for a read-only account with CSV export.
+		if a.Role == "admin" {
+			a.Role = "operator"
+		}
+		if (a.Username != "super" && strings.EqualFold(strings.TrimSpace(a.Username), "super")) || strings.TrimSpace(a.Username) == "" || strings.TrimSpace(a.Password) == "" || seen[a.Username] ||
+			(a.Role != "operator" && a.Role != "viewer" && a.Role != "super") || (a.Role == "super") != (a.Username == "super") {
 			return c, nil, fmt.Errorf("账号、密码或角色配置错误")
 		}
-		accounts[a.Username] = a.Password
+		seen[a.Username] = true
 	}
-	if len(accounts) == 0 {
-		return c, nil, fmt.Errorf("请配置登录账号")
+	if !seen["super"] {
+		return c, nil, fmt.Errorf("初始化账号需要 super")
 	}
-	return c, accounts, nil
+	return c, list.Accounts, nil
 }
+
+type Seed struct{ Username, Password, Role string }
+
+func (c Config) AuthPath() string { return c.Database.Path + ".auth.duckdb" }

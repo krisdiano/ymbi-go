@@ -83,9 +83,12 @@ type Target struct {
 }
 
 type Session struct {
-	Username string `json:"username"`
-	Expires  int64  `json:"expires_at"`
-	CanWrite bool   `json:"can_write"`
+	Username  string `json:"username"`
+	Expires   int64  `json:"expires_at"`
+	Role      string `json:"role"`
+	CanRead   bool   `json:"can_read"`
+	CanWrite  bool   `json:"can_write"`
+	CanExport bool   `json:"can_export"`
 }
 
 type Column struct {
@@ -140,7 +143,22 @@ type Store interface {
 	Dimensions(context.Context) ([]Dimension, error)
 }
 
-type Sessions interface {
+type Account struct {
+	Username string `json:"username"`
+	Role     string `json:"role"`
+}
+
+type Credential struct {
+	Account
+	Digest string `json:"-"`
+}
+
+type Accounts interface {
+	List(context.Context) ([]Account, error)
+	Lookup(context.Context, string) (Credential, error)
+	Create(context.Context, Credential) error
+	Reset(context.Context, string, string) error
+	Delete(context.Context, string) error
 	Find(context.Context, string, int64) (Session, error)
 	Replace(context.Context, string, string, Session, int64) error
 	Logout(context.Context, string) error

@@ -2,9 +2,7 @@ package infra
 
 import (
 	"context"
-	"database/sql"
 	_ "embed"
-	"errors"
 	"os"
 	"path/filepath"
 	"sync"
@@ -110,26 +108,4 @@ func (s *Store) Write(ctx context.Context, fn func(domain.Writer) error) error {
 func (r *repo) exec(q string, args ...any) error {
 	_, err := r.conn.ExecContext(r.ctx, q, args...)
 	return err
-}
-
-func (s *Store) Find(ctx context.Context, hash string, now int64) (domain.Session, error) {
-	var v domain.Session
-	err := s.db.QueryRowContext(ctx, "SELECT username,expires_at FROM auth_sessions WHERE token_hash=? AND expires_at>?", hash, now).Scan(&v.Username, &v.Expires)
-	if errors.Is(err, sql.ErrNoRows) {
-		return domain.Session{}, nil
-	}
-	return v, err
-}
-
-func (s *Store) Replace(ctx context.Context, old, hash string, v domain.Session, now int64) error {
-	return s.transaction(ctx, true, func(r *repo) error {
-		if err := r.exec("DELETE FROM auth_sessions WHERE token_hash=? OR expires_at<=?", old, now); err != nil {
-			return err
-		}
-		return r.exec("INSERT INTO auth_sessions(token_hash,username,expires_at) VALUES(?,?,?)", hash, v.Username, v.Expires)
-	})
-}
-
-func (s *Store) Logout(ctx context.Context, hash string) error {
-	return s.transaction(ctx, true, func(r *repo) error { return r.exec("DELETE FROM auth_sessions WHERE token_hash=?", hash) })
 }

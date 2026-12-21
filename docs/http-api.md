@@ -39,6 +39,10 @@
 | 14 | [导入目标](#api-14) | `POST /api/targets/import` | super |
 | 15 | [达成预览](#api-15) | `POST /api/targets/preview` | 登录 |
 | 16 | [只读 SQL 查询](#api-16) | `POST /api/sql/query` | 独立 token |
+| 17 | [账号列表](#api-17) | `GET /api/accounts` | 登录 |
+| 18 | [新增账号](#api-18) | `POST /api/accounts` | super |
+| 19 | [重置密码](#api-19) | `POST /api/accounts/reset-password` | super |
+| 20 | [删除账号](#api-20) | `POST /api/accounts/delete` | super |
 
 <a id="api-1"></a>
 
@@ -63,7 +67,10 @@
 {
   "username": "super",
   "expires_at": 1797914561,
-  "can_write": true
+  "role": "super",
+  "can_read": true,
+  "can_write": true,
+  "can_export": true
 }
 ```
 
@@ -77,7 +84,7 @@
 
 无需请求体。
 
-无有效会话时返回 401。返回的 `username`、`expires_at`、`can_write` 与登录一致。
+无有效会话时返回 401。所有字段与登录一致。viewer 仅可查看，operator 还可以导出，super 可以执行全部业务操作。
 
 ### 成功响应
 
@@ -85,7 +92,10 @@
 {
   "username": "super",
   "expires_at": 1797914561,
-  "can_write": true
+  "role": "super",
+  "can_read": true,
+  "can_write": true,
+  "can_export": true
 }
 ```
 
@@ -959,6 +969,42 @@ HTTP 204，无响应体。
 }
 ```
 
+<a id="api-17"></a>
+## 17. 账号列表
+
+`GET /api/accounts` 对所有已登录用户开放，按用户名排序，不含 super、密码和摘要。空列表仍返回 `items: []`。
+
+```json
+{"items":[{"username":"report_user","role":"viewer"}]}
+```
+
+<a id="api-18"></a>
+## 18. 新增账号
+
+`POST /api/accounts` 仅 super 可调用。成功返回 204。用户名去除首尾空白，1 至 64 个字符，区分大小写且唯一，禁止使用 super 及其大小写变体。角色只能为 viewer 或 operator。新增及重置的密码为 8 至 128 个字符，不允许全为空白。
+
+```json
+{"username":"report_user","role":"viewer","password":"示例初始密码1234"}
+```
+
+<a id="api-19"></a>
+## 19. 重置密码
+
+`POST /api/accounts/reset-password` 仅 super 可调用。成功返回 204 并注销该普通账号的全部会话。
+
+```json
+{"username":"report_user","password":"示例更新密码9876"}
+```
+
+<a id="api-20"></a>
+## 20. 删除账号
+
+`POST /api/accounts/delete` 仅 super 可调用。成功返回 204，删除普通账号及其全部会话。
+
+```json
+{"username":"report_user"}
+```
+
 ## 错误响应
 
 按 `error.code` 处理分支，`error.message` 可供界面展示。只有新增日期冲突才带 `conflict_dates`。
@@ -980,6 +1026,8 @@ HTTP 204，无响应体。
 |---|---|---|
 | 400 | VALIDATION_ERROR | JSON 或参数校验失败、文件内容不符合要求 |
 | 400 | SQL_EXECUTION_ERROR | SQL 执行失败 |
+| 404 | ACCOUNT_NOT_FOUND | 普通账号不存在 |
+| 409 | ACCOUNT_EXISTS | 账号已存在 |
 | 401 | UNAUTHENTICATED | 未登录或会话失效 |
 | 401 | INVALID_CREDENTIALS | 账号或密码错误 |
 | 401 | INVALID_SQL_TOKEN | SQL token 错误 |

@@ -14,6 +14,7 @@ func TestLoad(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	b = []byte(strings.Replace(string(b), `salt: ""`, `salt: "test-only"`, 1))
 	path := filepath.Join(dir, "config.yaml")
 	write := func(name, body string) {
 		t.Helper()
@@ -23,9 +24,9 @@ func TestLoad(t *testing.T) {
 	}
 	write(path, string(b))
 	accounts := filepath.Join(dir, "accounts.yaml")
-	write(accounts, "accounts:\n  - username: admin\n    password: test\n    role: admin\n")
+	write(accounts, "accounts:\n  - username: admin\n    password: test\n    role: admin\n  - username: super\n    password: initial\n")
 	c, list, err := Load(path)
-	if err != nil || c.Auth.TTL != 72*time.Hour || list["admin"] != "test" {
+	if err != nil || c.Auth.TTL != 72*time.Hour || list[0].Password != "test" || list[0].Role != "operator" {
 		t.Fatal(err)
 	}
 	write(path, strings.Replace(string(b), "port: 8001", "port: 0", 1))
