@@ -68,7 +68,7 @@ with tempfile.TemporaryDirectory() as temp:
             assert call('/api/accounts',dict(new_user,username='other'),opener)[0]==403
             assert call('/api/accounts/reset-password',reset,opener)[0]==403
             assert call('/api/accounts/delete',dict(username='read1'),opener)[0]==403
-            for path in ['/api/import','/api/product-groups','/api/product-groups/id/delete','/api/targets','/api/targets/import']:
+            for path in ['/api/targets/cleanup','/api/import','/api/product-groups','/api/product-groups/id/delete','/api/targets','/api/targets/import']:
                 assert call(path,{},opener)[0]==403
             assert call('/api/overview',opener=opener)[0]==200
             assert call('/api/analysis/query',dict(start_date='2026-09-01',end_date='2026-09-30',scope='default',product_ids=[]),opener)[0]==200
@@ -124,13 +124,10 @@ with tempfile.TemporaryDirectory() as temp:
         status,cached_catalog=call('/api/dimensions',opener=admin_client)
         assert status==200 and [item['id'] for item in cached_catalog['products']]==['0060444'],cached_catalog
         period=dict(start_month='2026-09',end_month='2026-09')
-        jd={'level1':'线上','level2':'京东'}
-        assert call('/api/trends/query',period)[1]['items'][0]['records']==5
-        status,fresh=call('/api/trends/query',dict(period,product_ids=['p2'],channels=[jd,jd]))
-        assert status==200 and fresh['items'][0]['metrics']['net_valid_amount']=='-2.50',fresh
-        assert call('/api/trends/query',dict(period,channels=[dict(jd,level1='线下')]))[1]['items'][0]['records']==0
-        assert call('/api/trends/query',dict(period,channels=[jd,cached_catalog['channels'][0]]))[1]['items'][0]['records']==5
-        assert call('/api/trends/query',dict(period,channels=None))[0]==400
+        # Empty selection includes all groups, never ungrouped products.
+        assert call('/api/trends/query',period)[1]['items'][0]['records']==0
+        for invalid in (dict(group_ids=None),dict(group_ids=['']),dict(group_ids=['missing']),dict(product_ids=[]),dict(channels=[])):
+            assert call('/api/trends/query',dict(period,**invalid))[0]==400
         assert call('/api/targets/preview',{'month':'2026-09'})[1]['status']=='empty'
         # Restart the temporary test server to exercise a fresh lazy load without a five-minute sleep.
         # The exact expiration boundary and concurrent refresh are covered by SalesDimensionCacheTests.
@@ -161,9 +158,9 @@ with tempfile.TemporaryDirectory() as temp:
         status,t=call('/api/trends/query',{'start_month':'2026-08','end_month':'2026-09'},opener=admin_client); assert status==200,t
         assert set(a)=={'channels','summary','comparison_rule','periods'}
         assert set(t)=={'items'} and len(t['items'])==2
-        assert set(t['items'][0])=={'records','month','status','metrics'}
+        assert set(t['items'][0])=={'records','month','status','metrics','channels'}
         assert t['items'][0]['records']==0 and t['items'][0]['metrics']['net_valid_amount']=='0.00'
-        assert t['items'][1]['records']==5
+        assert t['items'][1]['records']==0
         prod_name='测试商品,含"引号"'
         status,catalog=call('/api/dimensions',opener=admin_client)
         assert status==200 and len(catalog['products'])==2,catalog
@@ -176,6 +173,18 @@ with tempfile.TemporaryDirectory() as temp:
             assert status==200,group
             group_ids[product_id]=group['id']
         group_id=group_ids['0060444']
+        query='/api/trends/query'
+        trend=call(query,dict(period,start_month='2026-08'))[1]['items']
+        august,september=trend
+        assert [v['name'] for v in august['channels']]==['京东','米家','SO','SI']
+        assert all(c['metrics']['net_valid_amount']=='0.00' and c['records']==0 for c in august['channels'])
+        assert september['records']==5 and september['metrics']['net_valid_quantity']=='14',september
+        assert call(query,dict(period,group_ids=[group_id,group_ids['p2'],group_id]))[1]['items']==[september]
+        subset=call(query,dict(period,group_ids=[group_ids['p2']]))[1]['items'][0]
+        assert subset['records']==1 and subset['metrics']['net_valid_amount']=='-2.50'
+        assert [(c['type'],c['metrics']['net_valid_quantity']) for c in subset['channels']]==[('channel','-2'),('so','0'),('si','-2')]
+        assert all(set(c)=={'type','name','metrics','records'} for c in september['channels'])
+
         def order():
             return [item['id'] for item in call('/api/product-groups')[1]['items']]
         def reorder(ids,opener=super_client):
@@ -276,10 +285,11 @@ with tempfile.TemporaryDirectory() as temp:
             checks += [('/api/analysis/query', dict(start_date=start,end_date=end,scope=scope,product_ids=ids))
                     for start,end in [('2026-09-01','2026-09-30'),('2026-09-08','2026-09-10'),('2024-02-01','2024-02-29')]
                     for scope in ('default','so','si') for ids in ([],['p2'],['missing'])]
-            checks += [('/api/trends/query',dict(start_month='2026-07',end_month='2026-10',channels=keys)) for keys in ([],[jd])]
-            checks += [('/api/targets/preview',dict(month=m)) for m in ('2026-09',)]
+            # Monthly trends now use group IDs, a different contract from V2.
             expected=[call('/api/targets?month=2026-09') if q[0]=='/api/targets' else call(*q) for q in checks]
             for q,(_,value) in zip(checks,expected):
+                if q[0] in ('/api/targets','/api/targets/preview'):
+                    assert value.pop('orphan_targets')==[]
                 if q[0]=='/api/targets':
                     value.pop('month')
                     value.pop('available_months')
@@ -297,9 +307,6 @@ with tempfile.TemporaryDirectory() as temp:
             replace_server(['dotnet',os.environ['BI_V2_DLL'],'--urls',base,'--database',str(temp/'test.duckdb'),'--accounts-config',str(accounts)])
             for q,want in zip(checks,expected):
                 path,body=q
-                if path=='/api/trends/query':
-                    body=dict(body)
-                    body['channel_keys']=[json.dumps([ch['level1'],ch['level2']],ensure_ascii=False,separators=(',',':')) for ch in body.pop('channels')]
                 code,v=call(path,body)
                 assert code==200 and want[0]==200,(path,code,want)
                 if path=='/api/auth/session':
@@ -330,15 +337,16 @@ with tempfile.TemporaryDirectory() as temp:
                             channel.pop('channel_level1')
                             channel['name']=channel.pop('channel_level2')
                             channel['type']=channel['name'].lower() if channel.pop('is_virtual') else 'channel'
-                if path=='/api/trends/query':
-                    v={'items':[dict(month=m['month'],metrics=m['metrics'],records=m['records'],status='current' if m['is_current_month'] else 'future' if m['is_future_month'] else 'completed') for m in v['series']]}
                 got=code,v
                 assert got==want,(q,str(got)[:900],str(want)[:900])
             replace_server(command)
             print('PASS:',len(checks),'C# and Go response comparisons on shared temporary database')
         assert call('/api/targets')[0]==400
         assert call('/api/targets?month=2026-13')[0]==400
+        assert call('/api/targets/cleanup',{},opener=admin_client)[0]==403
+        assert call('/api/targets/cleanup',{})==(200,dict(deleted_rows=0))
         source=call('/api/targets?month=2026-09')[1]
+        assert source['orphan_targets']==[]
         assert source['available_months']==['2026-09'] and source['month']=='2026-09',source
         assert call('/api/targets/preview',{'month':'2027-01'})[1]['unset_count']==2
         draft=json.loads(json.dumps(source['items']))
@@ -358,15 +366,59 @@ with tempfile.TemporaryDirectory() as temp:
         assert reorder(original[::-1])[0]==204
         preview['items'].reverse()
         assert call('/api/targets/preview',{'month':'2027-01'})[1]==preview
-        assert call('/api/product-groups',{'id':group_id,'name':'新名称','members':[{'id':'0060444','name':prod_name}]},opener=super_client)[0]==200
+        renamed='1筋膜枪3迷你版'
+        assert call('/api/product-groups',{'id':group_id,'name':renamed,'members':[{'id':'0060444','name':prod_name}]},opener=super_client)[0]==200
         assert order()==original[::-1]
+        for month,rows in [('2026-09',source['items']),('2027-01',draft)]:
+            expected=[dict(r,group_name=renamed) if r['group_id']==group_id else r for r in rows]
+            assert call('/api/targets?month='+month)[1]['items']==expected
+        renamed_preview=[dict(g,name=renamed) if g['id']==group_id else g for g in preview['items']]
+        assert call('/api/targets/preview',{'month':'2027-01'})[1]==dict(preview,items=renamed_preview)
+        edited=dict(next(r for r in source['items'] if r['group_id']==group_id),group_name=renamed)
+        assert call('/api/targets',dict(month='2026-09',items=[edited]))[0]==200
+        values=[edited['targets'][key] for key in columns[-4:]]
+        assert upload_targets([[edited['channel_level2'],renamed,*values]])[0]==200
+        assert upload_targets([[edited['channel_level2'],group_names['0060444'],*values]])[0]==400
         assert reorder(original)[0]==204
-        assert call(f'/api/product-groups/{group_id}/delete',{},opener=super_client)[0]==204
-        assert call('/api/targets?month=2026-09')[1]['items']==source['items']
-        assert call('/api/targets/preview',{'month':'2027-01'})[1]==preview
+        remove_path=f'/api/product-groups/{group_id}/delete'
+        confirm=dict(group_name=renamed,confirm_delete_targets=True)
+        assert call(remove_path,{})[0]==400
+        assert call(remove_path,dict(confirm,confirm_delete_targets=False))[0]==400
+        assert call(remove_path,dict(confirm,group_name=group_names['0060444']))[0]==409
+        assert call(remove_path,confirm,opener=admin_client)[0]==403
+        assert call(remove_path,confirm,opener=viewer)[0]==403
+        assert len(call('/api/targets?month=2026-09')[1]['items'])==2
+        sales=call('/api/overview')[1]
+        assert call(remove_path,confirm)[0]==204
+        assert call(query,period)[1]['items']==[subset]
+        assert call(query,dict(period,group_ids=[group_id]))[0]==400
+        assert call('/api/overview')[1]==sales
+        assert call('/api/targets',dict(month='2026-09',items=[edited]))[0]==400
+        for month,rows in [('2026-09',source['items']),('2027-01',draft)]:
+            remaining=[r for r in rows if r['group_id']!=group_id]
+            assert call('/api/targets?month='+month)[1]['items']==remaining
+            result=call('/api/targets/preview',dict(month=month))[1]
+            assert result['status']=='ready' and [g['id'] for g in result['items']]==[group_ids['p2']]
         future=call('/api/targets?month=2027-02')[1]
         assert future['available_months']==['2027-01','2026-09'] and len(future['items'])==1
-        print('PASS: monthly snapshots, template conflicts, rollback, group changes and preview isolation')
+        # A new member contributes to an existing month's actuals, not its saved target.
+        members=[dict(id=i,name=prod_name) for i in ['0060444','p2']]
+        assert call('/api/product-groups',dict(id=group_ids['p2'],name=group_names['p2'],members=members))[0]==200
+        assert call(query,period)[1]['items']==[september]
+        assert upload([row('2026/8/10',9,product='p2',channel='京东（SO）'),row('2026/8/10',2,channel='京东（SO）',first='线上'),row('2026/8/10',100,product='unassigned'),row('2026/8/10',200,channel='SO'),row('2026/8/10',300,channel='SI')])[0]==200
+        special=call(query,dict(start_month='2026-08',end_month='2026-08'))[1]['items'][0]
+        assert special['records']==2 and special['metrics']['net_valid_quantity']=='11',special
+        assert [(c['name'],c['records']) for c in special['channels']]==[('京东（SO）',2),('SO',2),('SI',0)]
+        updated=call('/api/targets?month=2026-09')[1]['items']
+        assert len(updated)==2 and updated[1]['channel_level2']=='米家' and updated[1]['targets']['net_valid_quantity'] is None
+        assert upload_targets([['米家',group_names['p2'],'99','10','11','12']])[0]==200
+        revised=call('/api/targets/preview',dict(month='2026-09'))[1]['items'][0]
+        q=next(ch for ch in revised['channels'] if ch['name']=='米家')['metrics']['net_valid_quantity']
+        assert q['target']=='99' and q['current']=='16',q
+        assert call(f"/api/product-groups/{group_ids['p2']}/delete",dict(confirm,group_name=group_names['p2']))[0]==204
+        assert call('/api/targets?month=2026-09')[1]['available_months']==[]
+        assert call('/api/targets/preview',dict(month='2027-01'))[1]['status']=='empty'
+        print('PASS: monthly targets, live membership, confirmation and cross-month deletion')
         for amount in ['1.001','1.000000000000000000000000000001','1e-40','10000000000000000.00']:
             assert upload([row('2026/9/12',1,amount)])[0]==400,amount
         assert upload([row('2026/9/13',1,'1.230000000000000000000000000000'),row('2026/9/14',1,'1e2')])[0]==200

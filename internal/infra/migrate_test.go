@@ -37,9 +37,6 @@ func TestDecemberTargetMigration(t *testing.T) {
 			t.Fatal(err)
 		}
 		svc := service.Service{Store: db, Location: time.UTC}
-		if err = svc.InitializeTargetCatalogs(t.Context()); err != nil {
-			t.Fatal(err)
-		}
 		preview, err := svc.Preview(t.Context(), time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC), module.PeriodOverrides{})
 		if err != nil || preview["status"] != "ready" {
 			t.Fatal(preview, err)
@@ -55,7 +52,7 @@ func TestDecemberTargetMigration(t *testing.T) {
 	defer raw.Close()
 	var count int
 	err = raw.Get(&count, `SELECT count(*) FROM monthly_targets WHERE biz_month_date=DATE '2026-12-01'
-        AND channel_level2='店' AND product_group_id='a' AND product_group_name='组'
+        AND channel_level2='店' AND product_group_id='a'
         AND net_valid_quantity=8 AND net_valid_amount=1.25 AND net_delivered_quantity=6 AND net_delivered_amount=0.01`)
 	if err != nil || count != 1 {
 		t.Fatal(count, err)

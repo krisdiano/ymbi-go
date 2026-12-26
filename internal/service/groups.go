@@ -117,16 +117,23 @@ func (s *Service) ReorderGroups(ctx context.Context, ids []string) error {
 	})
 }
 
-func (s *Service) DeleteGroup(ctx context.Context, id string) error {
+func (s *Service) DeleteGroup(ctx context.Context, id, name string) error {
 	return s.Store.Write(ctx, func(w domain.Writer) error {
 		groups, err := w.Groups()
 		if err != nil {
 			return err
 		}
 		for _, g := range groups {
-			if g.ID == id {
-				return w.DeleteGroup(id)
+			if g.ID != id {
+				continue
 			}
+			if g.Name != name {
+				return domain.Fail("GROUP_LIST_CHANGED", "商品组名称已变更，请刷新后重新确认删除。")
+			}
+			if err := w.DeleteGroupTargets(id); err != nil {
+				return err
+			}
+			return w.DeleteGroup(id)
 		}
 		return domain.Invalid("商品组不存在。")
 	})

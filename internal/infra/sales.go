@@ -2,7 +2,6 @@ package infra
 
 import (
 	"context"
-	"strings"
 	"time"
 
 	"github.com/jmoiron/sqlx"
@@ -66,15 +65,6 @@ func condition(f domain.Filter) (string, []any, error) {
 		q += " AND product_id IN (?)"
 		args = append(args, f.IDs)
 	}
-	// Match full paths, including missing levels, without multiplying rows for repeated selections.
-	if len(f.Channels) > 0 {
-		pairs := make([]string, 0, len(f.Channels))
-		for _, ch := range f.Channels {
-			pairs = append(pairs, "(?,?)")
-			args = append(args, ch.Primary, ch.Secondary)
-		}
-		q += " AND (coalesce(channel_level1,''),coalesce(channel_level2,'')) IN (" + strings.Join(pairs, ",") + ")"
-	}
 	return sqlx.In(q, args...)
 }
 
@@ -93,8 +83,9 @@ func (r *repo) ByProduct(f domain.Filter) ([]domain.Summary, error) {
 		func(v *domain.Summary) []any { return []any{&v.Primary, &v.Secondary, &v.ID, &v.Name} })
 }
 
-func (r *repo) ByMonth(f domain.Filter) ([]domain.Summary, error) {
-	return r.aggregate(f, "strftime(biz_date,'%Y-%m')", func(v *domain.Summary) []any { return []any{&v.Month} })
+func (r *repo) ByMonthChannel(f domain.Filter) ([]domain.Summary, error) {
+	return r.aggregate(f, "strftime(biz_date,'%Y-%m'),coalesce(channel_level2,'')",
+		func(v *domain.Summary) []any { return []any{&v.Month, &v.Secondary} })
 }
 
 func (r *repo) aggregate(f domain.Filter, keys string, destinations func(*domain.Summary) []any) ([]domain.Summary, error) {

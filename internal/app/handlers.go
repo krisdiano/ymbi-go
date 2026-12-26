@@ -118,42 +118,23 @@ func (a *API) analysis(c *gin.Context) (any, error) {
 }
 
 func (a *API) trends(c *gin.Context) (any, error) {
-	type channel struct {
-		Level1 *string `json:"level1"`
-		Level2 *string `json:"level2"`
-	}
 	var in struct {
-		Start    string     `json:"start_month"`
-		End      string     `json:"end_month"`
-		IDs      []string   `json:"product_ids"`
-		Channels []*channel `json:"channels"`
+		Start    string   `json:"start_month"`
+		End      string   `json:"end_month"`
+		GroupIDs []string `json:"group_ids"`
 	}
-	in.IDs = []string{}
-	in.Channels = []*channel{}
+	in.GroupIDs = []string{}
 	if err := bind(c, &in, 65536); err != nil {
 		return nil, err
 	}
-	f, err := a.filter(in.Start, in.End, module.Month, in.IDs)
+	if !valid(in.GroupIDs) || len(in.GroupIDs) > a.cfg.Query.Products {
+		return nil, domain.Invalid("商品组列表无效或超过数量限制。")
+	}
+	span, err := a.parseRange(in.Start, in.End, module.Month)
 	if err != nil {
 		return nil, err
 	}
-	if in.Channels == nil {
-		return nil, domain.Invalid("渠道列表无效。")
-	}
-	for _, item := range in.Channels {
-		if item == nil {
-			return nil, domain.Invalid("渠道不能为空。")
-		}
-		var ch domain.Channel
-		if item.Level1 != nil {
-			ch.Primary = *item.Level1
-		}
-		if item.Level2 != nil {
-			ch.Secondary = *item.Level2
-		}
-		f.Channels = append(f.Channels, ch)
-	}
-	return a.svc.Trends(c.Request.Context(), f)
+	return a.svc.Trends(c.Request.Context(), span, in.GroupIDs)
 }
 
 func (a *API) preview(c *gin.Context) (any, error) {
@@ -173,6 +154,20 @@ func (a *API) preview(c *gin.Context) (any, error) {
 		return nil, err
 	}
 	return a.svc.Preview(c.Request.Context(), month, custom)
+}
+
+func (a *API) deleteGroup(c *gin.Context) (any, error) {
+	var input struct {
+		Name    string `json:"group_name"`
+		Confirm bool   `json:"confirm_delete_targets"`
+	}
+	if err := bind(c, &input, 4096); err != nil {
+		return nil, err
+	}
+	if !input.Confirm || strings.TrimSpace(input.Name) == "" {
+		return nil, domain.Invalid("请确认同时删除该商品组所有月份的目标。")
+	}
+	return nil, a.svc.DeleteGroup(c.Request.Context(), c.Param("id"), input.Name)
 }
 
 func (a *API) reorderGroups(c *gin.Context) (any, error) {

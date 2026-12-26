@@ -51,11 +51,14 @@ func Router(cfg config.Config, svc *service.Service, auth *service.Auth, sql ser
 	api.GET("/product-groups", handle(func(c *gin.Context) (any, error) { return svc.Groups(c.Request.Context()) }))
 	api.POST("/product-groups", handle(a.saveGroup))
 	api.POST("/product-groups/reorder", handle(a.reorderGroups))
-	api.POST("/product-groups/:id/delete", handle(func(c *gin.Context) (any, error) { return nil, svc.DeleteGroup(c.Request.Context(), c.Param("id")) }))
+	api.POST("/product-groups/:id/delete", handle(a.deleteGroup))
 	api.GET("/targets", handle(a.targets))
 	api.POST("/targets", handle(a.saveTargets))
 	api.POST("/targets/import", handle(a.upload))
 	api.POST("/targets/preview", handle(a.preview))
+	api.POST("/targets/cleanup", handle(func(c *gin.Context) (any, error) {
+		return svc.CleanOrphanTargets(c.Request.Context())
+	}))
 	api.POST("/sql/query", handle(a.query))
 	return r
 }

@@ -1,7 +1,6 @@
 package infra
 
 import (
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"time"
@@ -76,12 +75,16 @@ func (r *repo) ReorderGroups(ids []string) error {
 	return nil
 }
 
+func (r *repo) DeleteGroupTargets(id string) error {
+	return r.exec("DELETE FROM monthly_targets WHERE product_group_id=?", id)
+}
+
 func (r *repo) DeleteGroup(id string) error {
 	return r.exec("DELETE FROM product_groups WHERE id=?", id)
 }
 
 func (r *repo) Targets(month time.Time) ([]domain.Target, error) {
-	rows, err := r.conn.QueryContext(r.ctx, `SELECT channel_level2,product_group_id,product_group_name,
+	rows, err := r.conn.QueryContext(r.ctx, `SELECT channel_level2,product_group_id,
  net_valid_quantity::VARCHAR,net_valid_amount::VARCHAR,net_delivered_quantity::VARCHAR,net_delivered_amount::VARCHAR FROM monthly_targets WHERE biz_month_date=?`, month.Format(time.DateOnly))
 	if err != nil {
 		return nil, err
@@ -90,7 +93,7 @@ func (r *repo) Targets(month time.Time) ([]domain.Target, error) {
 	var result []domain.Target
 	for rows.Next() {
 		var t domain.Target
-		if err = rows.Scan(&t.Channel, &t.ID, &t.Name, &t.Values[0], &t.Values[1], &t.Values[2], &t.Values[3]); err != nil {
+		if err = rows.Scan(&t.Channel, &t.ID, &t.Values[0], &t.Values[1], &t.Values[2], &t.Values[3]); err != nil {
 			return nil, err
 		}
 		result = append(result, t)
@@ -99,44 +102,30 @@ func (r *repo) Targets(month time.Time) ([]domain.Target, error) {
 }
 
 func (r *repo) SaveTarget(month time.Time, t domain.Target) error {
-	return r.exec(`INSERT OR REPLACE INTO monthly_targets(biz_month_date,channel_level2,product_group_id,product_group_name,
- net_valid_quantity,net_valid_amount,net_delivered_quantity,net_delivered_amount) VALUES(?,?,?,?,?,?,?,?)`, month.Format(time.DateOnly),
-		t.Channel, t.ID, t.Name, t.Values[0].IntPart(), t.Values[1].String(), t.Values[2].IntPart(), t.Values[3].String())
+	return r.exec(`INSERT OR REPLACE INTO monthly_targets(biz_month_date,channel_level2,product_group_id,
+ net_valid_quantity,net_valid_amount,net_delivered_quantity,net_delivered_amount) VALUES(?,?,?,?,?,?,?)`, month.Format(time.DateOnly),
+		t.Channel, t.ID, t.Values[0].IntPart(), t.Values[1].String(), t.Values[2].IntPart(), t.Values[3].String())
+}
+
+const orphanCondition = `NOT EXISTS (SELECT 1 FROM product_groups g WHERE g.id=t.product_group_id)`
+
+func (r *repo) OrphanMonths() ([]domain.OrphanMonth, error) {
+	months := []domain.OrphanMonth{}
+	err := r.conn.SelectContext(r.ctx, &months, `SELECT strftime(t.biz_month_date,'%Y-%m') AS month, count(*) AS rows
+		FROM monthly_targets t WHERE `+orphanCondition+` GROUP BY t.biz_month_date ORDER BY t.biz_month_date DESC`)
+	return months, err
+}
+
+func (r *repo) DeleteOrphanTargets() (int64, error) {
+	res, err := r.conn.ExecContext(r.ctx, "DELETE FROM monthly_targets AS t WHERE "+orphanCondition)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
 }
 
 func (r *repo) TargetMonths() ([]string, error) {
 	months := []string{}
-	err := r.conn.SelectContext(r.ctx, &months, `SELECT DISTINCT strftime(biz_month_date,'%Y-%m') AS target_month FROM monthly_targets ORDER BY target_month DESC`)
+	err := r.conn.SelectContext(r.ctx, &months, `SELECT DISTINCT strftime(biz_month_date,'%Y-%m') AS target_month FROM monthly_targets t JOIN product_groups g ON g.id=t.product_group_id ORDER BY target_month DESC`)
 	return months, err
-}
-
-func (r *repo) MonthsWithoutCatalog() ([]time.Time, error) {
-	var months []time.Time
-	err := r.conn.SelectContext(r.ctx, &months, `SELECT biz_month_date FROM monthly_targets
-        EXCEPT SELECT biz_month_date FROM monthly_target_catalogs`)
-	return months, err
-}
-
-func (r *repo) TargetCatalog(month time.Time) (*domain.TargetCatalog, error) {
-	var raw string
-	err := r.conn.GetContext(r.ctx, &raw, "SELECT catalog::VARCHAR FROM monthly_target_catalogs WHERE biz_month_date=?", month.Format(time.DateOnly))
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	var snapshot domain.TargetCatalog
-	if err = json.Unmarshal([]byte(raw), &snapshot); err != nil {
-		return nil, err
-	}
-	return &snapshot, nil
-}
-
-func (r *repo) SaveTargetCatalog(month time.Time, v domain.TargetCatalog) error {
-	raw, err := json.Marshal(v)
-	if err != nil {
-		return err
-	}
-	return r.exec("INSERT INTO monthly_target_catalogs(biz_month_date,catalog) VALUES (?,?)", month.Format(time.DateOnly), string(raw))
 }

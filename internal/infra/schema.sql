@@ -25,15 +25,9 @@ CREATE TABLE IF NOT EXISTS monthly_targets (
     biz_month_date DATE NOT NULL CHECK (day(biz_month_date) = 1),
     channel_level2 VARCHAR NOT NULL,
     product_group_id VARCHAR NOT NULL,
-    product_group_name VARCHAR NOT NULL,
     net_valid_quantity BIGINT NOT NULL,
     net_valid_amount DECIMAL(18,2) NOT NULL,
     net_delivered_quantity BIGINT NOT NULL,
     net_delivered_amount DECIMAL(18,2) NOT NULL,
     PRIMARY KEY (biz_month_date, channel_level2, product_group_id)
-);
-
-CREATE TABLE IF NOT EXISTS monthly_target_catalogs (
-    biz_month_date DATE PRIMARY KEY CHECK (day(biz_month_date) = 1),
-    catalog JSON NOT NULL
 );

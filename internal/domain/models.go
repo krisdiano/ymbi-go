@@ -57,9 +57,8 @@ const (
 type Metrics [4]decimal.Decimal
 type Filter struct {
 	Range
-	IDs      []string
-	Exclude  string
-	Channels []Channel
+	IDs     []string
+	Exclude string
 }
 
 type Summary struct {
@@ -71,14 +70,8 @@ type Summary struct {
 }
 
 type TargetKey struct{ Channel, ID string }
-type TargetCatalog struct {
-	Groups []Group
-	Keys   []TargetKey
-}
-
 type Target struct {
 	TargetKey
-	Name   string
 	Values Metrics
 }
 
@@ -107,15 +100,19 @@ type SalesReader interface {
 	Dates() ([]string, int64, error)
 	Coverage(Filter) (int64, error)
 	ByProduct(Filter) ([]Summary, error)
-	ByMonth(Filter) ([]Summary, error)
+	ByMonthChannel(Filter) ([]Summary, error)
+}
+
+type OrphanMonth struct {
+	Month string `db:"month" json:"month"`
+	Count int64  `db:"rows" json:"rows"`
 }
 
 type Catalog interface {
+	OrphanMonths() ([]OrphanMonth, error)
 	Groups() ([]Group, error)
 	Targets(time.Time) ([]Target, error)
 	TargetMonths() ([]string, error)
-	MonthsWithoutCatalog() ([]time.Time, error)
-	TargetCatalog(time.Time) (*TargetCatalog, error)
 }
 
 type Reader interface {
@@ -135,7 +132,8 @@ type Writer interface {
 	ReorderGroups([]string) error
 	DeleteGroup(string) error
 	SaveTarget(time.Time, Target) error
-	SaveTargetCatalog(time.Time, TargetCatalog) error
+	DeleteGroupTargets(string) error
+	DeleteOrphanTargets() (int64, error)
 }
 
 type Store interface {

@@ -10,14 +10,16 @@ func initializeSchema(db *sqlx.DB) error {
 		return err
 	}
 	defer tx.Rollback()
-	var legacy bool
-	err = tx.Get(&legacy, `SELECT count(*) > 0 AND count(*) FILTER (WHERE column_name='biz_month_date') = 0
+	var undated, hasGroupName bool
+	err = tx.QueryRow(`SELECT count(*) > 0 AND count(*) FILTER (WHERE column_name='biz_month_date') = 0,
+        count(*) FILTER (WHERE column_name='product_group_name') > 0
         FROM information_schema.columns WHERE table_catalog=current_database()
-        AND table_schema=current_schema() AND table_name='monthly_targets'`)
+        AND table_schema=current_schema() AND table_name='monthly_targets'`).Scan(&undated, &hasGroupName)
 	if err != nil {
 		return err
 	}
-	if legacy {
+	rebuildTargets := undated || hasGroupName
+	if rebuildTargets {
 		if _, err = tx.Exec("ALTER TABLE monthly_targets RENAME TO monthly_targets_legacy"); err != nil {
 			return err
 		}
@@ -46,9 +48,13 @@ func initializeSchema(db *sqlx.DB) error {
 			return err
 		}
 	}
-	if legacy {
+	if rebuildTargets {
+		month := "biz_month_date"
+		if undated {
+			month = "DATE '2026-12-01'"
+		}
 		if _, err = tx.Exec(`INSERT INTO monthly_targets
-            SELECT DATE '2026-12-01', channel_level2, product_group_id, product_group_name,
+            SELECT ` + month + `, channel_level2, product_group_id,
                    net_valid_quantity, net_valid_amount, net_delivered_quantity, net_delivered_amount
             FROM monthly_targets_legacy`); err != nil {
 			return err
@@ -56,6 +62,9 @@ func initializeSchema(db *sqlx.DB) error {
 		if _, err = tx.Exec("DROP TABLE monthly_targets_legacy"); err != nil {
 			return err
 		}
+	}
+	if _, err = tx.Exec("DROP TABLE IF EXISTS monthly_target_catalogs"); err != nil {
+		return err
 	}
 	return tx.Commit()
 }

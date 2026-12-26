@@ -30,28 +30,15 @@ func loadCatalog(r domain.Reader, dims []domain.Dimension, month time.Time) (cat
 	if err != nil {
 		return c, err
 	}
-	snapshot, err := r.TargetCatalog(month)
-	if err != nil {
-		return c, err
-	}
 	groups, err := r.Groups()
 	if err != nil {
 		return c, err
 	}
-	if snapshot != nil {
-		c.groups, c.keys = snapshot.Groups, snapshot.Keys
-		for _, g := range c.groups {
-			c.names[g.ID] = g.Name
-		}
-		c.orderByGroups(groups)
-		for _, t := range targets {
-			c.saved[t.TargetKey] = t.Values
-		}
-		return c, nil
-	}
 	c.groups = groups
+	rank := make(map[string]int, len(groups))
 	members := map[domain.Product]string{}
-	for _, g := range groups {
+	for i, g := range groups {
+		rank[g.ID] = i
 		c.names[g.ID] = g.Name
 		for _, m := range g.Members {
 			members[m] = g.ID
@@ -63,45 +50,23 @@ func loadCatalog(r domain.Reader, dims []domain.Dimension, month time.Time) (cat
 			available[domain.TargetKey{Channel: v.Secondary, ID: id}] = true
 		}
 	}
+	// Keep saved channel targets even when the group's current members
+	// have no sales on that channel. Ignore pre-upgrade orphan rows.
 	for _, t := range targets {
-		if !realChannel(t.Channel) {
+		if _, exists := rank[t.ID]; !exists || !realChannel(t.Channel) {
 			continue
-		}
-		// Preserve a legacy target even when the current group no longer exists.
-		if _, ok := c.names[t.ID]; !ok {
-			c.names[t.ID] = t.Name
-			c.groups = append(c.groups, domain.Group{ID: t.ID, Name: t.Name})
 		}
 		available[t.TargetKey] = true
 		c.saved[t.TargetKey] = t.Values
 	}
 	c.keys = slices.Collect(maps.Keys(available))
-	c.orderByGroups(groups)
-	return c, nil
-}
-
-// Only the display order comes from today's groups. The snapshot still owns
-// historical names, members, channels and targets.
-func (c catalog) orderByGroups(live []domain.Group) {
-	rank := make(map[string]int, len(live))
-	for i, g := range live {
-		rank[g.ID] = i
-	}
-	for _, g := range c.groups {
-		if _, ok := rank[g.ID]; !ok {
-			rank[g.ID] = len(live)
-		}
-	}
-	compare := func(a, b string) int {
-		return cmp.Or(cmp.Compare(rank[a], rank[b]), strings.Compare(c.names[a], c.names[b]), strings.Compare(a, b))
-	}
-	slices.SortFunc(c.groups, func(a, b domain.Group) int { return compare(a.ID, b.ID) })
 	slices.SortFunc(c.keys, func(a, b domain.TargetKey) int {
 		if a.Channel != b.Channel {
 			return strings.Compare(a.Channel, b.Channel)
 		}
-		return compare(a.ID, b.ID)
+		return cmp.Compare(rank[a.ID], rank[b.ID])
 	})
+	return c, nil
 }
 
 func (c catalog) result(keys []domain.TargetKey) object {
@@ -125,9 +90,14 @@ func (s *Service) Targets(ctx context.Context, month time.Time) (object, error) 
 		return nil, err
 	}
 	var c catalog
+	var orphans []domain.OrphanMonth
 	var months []string
 	err = s.Store.Read(ctx, func(r domain.Reader) error {
 		var err error
+		orphans, err = r.OrphanMonths()
+		if err != nil {
+			return err
+		}
 		c, err = loadCatalog(r, dims, month)
 		if err != nil {
 			return err
@@ -141,41 +111,21 @@ func (s *Service) Targets(ctx context.Context, month time.Time) (object, error) 
 	result := c.result(c.keys)
 	result["month"] = month.Format(module.Month)
 	result["available_months"] = months
+	result["orphan_targets"] = orphans
 	return result, nil
 }
 
-// Before accepting group edits, pin the legacy month's membership. Retry on
-// restart if the process stopped after migrating the target rows.
-func (s *Service) InitializeTargetCatalogs(ctx context.Context) error {
-	var missing []time.Time
-	err := s.Store.Read(ctx, func(r domain.Reader) error {
+func (s *Service) CleanOrphanTargets(ctx context.Context) (object, error) {
+	var deleted int64
+	err := s.Store.Write(ctx, func(w domain.Writer) error {
 		var err error
-		missing, err = r.MonthsWithoutCatalog()
+		deleted, err = w.DeleteOrphanTargets()
 		return err
 	})
-	if err != nil || len(missing) == 0 {
-		return err
-	}
-	dims, err := s.Store.Dimensions(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	return s.Store.Write(ctx, func(w domain.Writer) error {
-		for _, month := range missing {
-			c, err := loadCatalog(w, dims, month)
-			if err != nil {
-				return err
-			}
-			if err = c.freeze(w, month); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
-}
-
-func (c catalog) freeze(w domain.Writer, month time.Time) error {
-	return w.SaveTargetCatalog(month, domain.TargetCatalog{Groups: c.groups, Keys: c.keys})
+	return object{"deleted_rows": deleted}, nil
 }
 
 type Patch struct {
@@ -204,11 +154,6 @@ func (s *Service) SaveTargets(ctx context.Context, month time.Time, items []Patc
 		}
 		if createOnly && len(c.saved) > 0 {
 			return domain.Fail("TARGET_MONTH_EXISTS", "该月已有目标，请刷新后查看。")
-		}
-		if len(c.saved) == 0 {
-			if err = c.freeze(w, month); err != nil {
-				return err
-			}
 		}
 		ids := map[string][]string{}
 		for id, name := range c.names {
@@ -248,7 +193,7 @@ func (s *Service) SaveTargets(ctx context.Context, month time.Time, items []Patc
 			if !ok {
 				inserted++
 			}
-			if err = w.SaveTarget(month, domain.Target{TargetKey: k, Name: p.Name, Values: v}); err != nil {
+			if err = w.SaveTarget(month, domain.Target{TargetKey: k, Values: v}); err != nil {
 				return err
 			}
 			c.saved[k] = v
@@ -291,9 +236,14 @@ func (s *Service) Preview(ctx context.Context, month time.Time, custom module.Pe
 		return nil, err
 	}
 	var c catalog
+	var orphans []domain.OrphanMonth
 	var data [3][]domain.Summary
 	err = s.Store.Read(ctx, func(r domain.Reader) error {
 		var err error
+		orphans, err = r.OrphanMonths()
+		if err != nil {
+			return err
+		}
 		c, err = loadCatalog(r, dims, month)
 		if err != nil {
 			return err
@@ -336,6 +286,7 @@ func (s *Service) Preview(ctx context.Context, month time.Time, custom module.Pe
 		"unset_count":    len(c.keys) - len(c.saved),
 		"items":          items,
 		"time_progress":  progress,
+		"orphan_targets": orphans,
 	}, nil
 }
 
@@ -358,8 +309,6 @@ func (c catalog) preview(data [3][]domain.Summary, p *module.Progress) []object 
 	items := []object{}
 	for _, g := range c.groups {
 		channels := []object{}
-		var so, si module.Series
-		var soTarget, siTarget domain.Metrics
 		add := func(label string, kind string, sum module.Series, t domain.Metrics) {
 			m := metrics(func(i int) any { return module.Evaluate(i, sum, t[i], p) })
 			channels = append(channels, object{
@@ -374,20 +323,21 @@ func (c catalog) preview(data [3][]domain.Summary, p *module.Progress) []object 
 			}
 			sum, t := totals[k], c.saved[k]
 			add(k.Channel, "channel", sum, t)
-			if k.Channel != module.Excluded("so") {
-				so.Add(sum)
-				module.Add(&soTarget, t)
-			}
-			if k.Channel != module.Excluded("si") {
-				si.Add(sum)
-				module.Add(&siTarget, t)
-			}
 		}
 		if len(channels) == 0 {
 			continue
 		}
-		add("SO", "so", so, soTarget)
-		add("SI", "si", si, siTarget)
+		for _, virtual := range module.VirtualChannels() {
+			var series module.Series
+			var target domain.Metrics
+			for _, k := range c.keys {
+				if k.ID == g.ID && k.Channel != virtual.Exclude {
+					series.Add(totals[k])
+					module.Add(&target, c.saved[k])
+				}
+			}
+			add(virtual.Name, virtual.Type, series, target)
+		}
 		items = append(items, object{"id": g.ID, "name": g.Name, "channels": channels})
 	}
 	return items

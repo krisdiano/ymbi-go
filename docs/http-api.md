@@ -9,7 +9,7 @@
 - 除 SQL 外，所有 POST（包括登录）均须发送 `X-BI-Request: 1`。传入非空 `Origin` 时须与配置的允许来源完全匹配。
 - JSON 请求使用 `Content-Type: application/json`。未知字段会被拒绝。两个文件接口使用 `multipart/form-data`，每次只上传一个 .csv 文件，支持 UTF-8、带 BOM 的 UTF-8 和 GB18030。默认文件上限 100 MiB，整个请求额外预留 128 KiB。
 - 成功默认 HTTP 200，响应直接返回 JSON。删除商品组成功返回 204 空响应。错误格式见文末。
-- 日用 `YYYY-MM-DD`，月用 `YYYY-MM`。经营分析和趋势的 `product_ids` 可省略或传 `[]` 选全部，默认最多 1000 个字符串。筛选数组不接受 null 或空白元素。商品 ID 请保留前导零。商品和渠道候选缓存默认每隔 5 分钟按需刷新。
+- 日用 `YYYY-MM-DD`，月用 `YYYY-MM`。经营分析的 `product_ids` 和月度趋势的 `group_ids` 可省略或传 `[]` 选全部，默认最多 1000 个字符串。筛选数组不接受 null 或空白元素。商品 ID 请保留前导零。商品和渠道候选缓存默认每隔 5 分钟按需刷新。
 - 数量、金额和百分比指标按字符串返回，部分无值字段为 null。金额和百分比保留两位小数，百分比不含 %，例如 `"25.00"` 表示 25%。记录数、天数为 JSON 整数。
 
 | 指标键 | 含义 | 单位 |
@@ -44,6 +44,7 @@
 | 19 | [重置密码](#api-19) | `POST /api/accounts/reset-password` | super |
 | 20 | [删除账号](#api-20) | `POST /api/accounts/delete` | super |
 | 21 | [调整商品组顺序](#api-21) | `POST /api/product-groups/reorder` | super |
+| 22 | [清理失效月度目标](#api-22) | `POST /api/targets/cleanup` | super |
 
 <a id="api-1"></a>
 
@@ -220,7 +221,7 @@
 
 无需请求体。
 
-经营分析、月度趋势、商品组共用。`products[]` 为 `{id,name}`，`channels[]` 为 `{level1,level2}`，缺失的渠道层级用 `null` 表示。按完整渠道路径去重。候选项来自维度缓存，销售统计直接读取实际数据。
+经营分析和商品组管理共用。`products[]` 为 `{id,name}`，`channels[]` 为 `{level1,level2}`，缺失的渠道层级用 `null` 表示。按完整渠道路径去重。候选项来自维度缓存，销售统计直接读取实际数据。
 
 ### 成功响应
 
@@ -426,23 +427,17 @@
 
 ```json
 {
-  "start_month": "2026-11",
+  "start_month": "2026-12",
   "end_month": "2026-12",
-  "product_ids": [
-    "60444"
-  ],
-  "channels": [
-    {
-      "level1": "线下",
-      "level2": "米家"
-    }
-  ]
+  "group_ids": []
 }
 ```
 
-起止月份必填，含首尾，默认最多 120 个月。请求体上限 64 KiB。`channels` 省略或传 `[]` 表示全部渠道。直接传入 `/api/dimensions` 中选中的渠道对象，一级与二级渠道共同匹配，缺失层级用 `null`。商品和渠道条件同时生效。
+起止月份必填，包含首尾，默认最多 120 个月。请求体上限 64 KiB。按 `GET /api/product-groups` 列表选择商品组，省略 `group_ids` 或传 `[]` 时使用全部当前商品组。成员按商品 ID 取并集，未归组商品不参与。不存在的组 ID、旧参数 `product_ids` 和 `channels` 均返回 400。
 
-`items[]` 按月升序，每月只返回汇总指标。无数据时 `records` 为 0，指标补零。`status` 为 `completed`、`current` 或 `future`，分别表示过去、本月和未来。
+`items` 按月升序。每月的 `metrics` 和 `records` 仅统计真实渠道。`channels` 按二级渠道名称合并，不区分一级渠道。缺名归入“未填写二级渠道”。各月的渠道顺序相同，范围内出现过的渠道在没有记录的月份补零。`status` 为 `completed`、`current` 或 `future`。
+
+`type=channel` 表示真实二级渠道。`type=so` 排除“京东”，`type=si` 排除“京东（SO）”。这两行不参与合计或占比。没有匹配商品时，各月合计和虚拟渠道均返回零。响应不含商品组或商品明细。
 
 ### 成功响应
 
@@ -450,26 +445,15 @@
 {
   "items": [
     {
-      "month": "2026-11",
-      "records": 0,
-      "status": "completed",
-      "metrics": {
-        "net_delivered_amount": "0.00",
-        "net_delivered_quantity": "0",
-        "net_valid_amount": "0.00",
-        "net_valid_quantity": "0"
-      }
-    },
-    {
       "month": "2026-12",
       "records": 2,
       "status": "current",
-      "metrics": {
-        "net_delivered_amount": "517.40",
-        "net_delivered_quantity": "6",
-        "net_valid_amount": "500.00",
-        "net_valid_quantity": "5"
-      }
+      "metrics": {"net_valid_quantity":"5","net_valid_amount":"500.00","net_delivered_quantity":"6","net_delivered_amount":"517.40"},
+      "channels": [
+        {"name":"京东","type":"channel","records":2,"metrics":{"net_valid_quantity":"5","net_valid_amount":"500.00","net_delivered_quantity":"6","net_delivered_amount":"517.40"}},
+        {"name":"SO","type":"so","records":0,"metrics":{"net_valid_quantity":"0","net_valid_amount":"0.00","net_delivered_quantity":"0","net_delivered_amount":"0.00"}},
+        {"name":"SI","type":"si","records":2,"metrics":{"net_valid_quantity":"5","net_valid_amount":"500.00","net_delivered_quantity":"6","net_delivered_amount":"517.40"}}
+      ]
     }
   ]
 }
@@ -526,7 +510,7 @@
 }
 ```
 
-新增时省略 `id`。更新时提交返回的商品组 `id`、名称及完整成员列表。组名长度为 1 至 200 个字符，不能全为空白，按原字符串精确比较重名，空格及大小写有区别。成员 1 至 10000 个，不能重复或跨组占用。已保存的月份保留原商品组名称和成员。请求体上限 1 MiB。
+新增时省略 `id`。更新时提交返回的商品组 `id`、名称及完整成员列表。组名长度为 1 至 200 个字符，不能全为空白，按原字符串精确比较重名，空格及大小写有区别。成员 1 至 10000 个，不能重复或跨组占用。所有月份按商品组 ID 使用当前名称和成员。成员变更会影响历史销售汇总和达成率，已填目标值不变。请求体上限 1 MiB。
 
 ### 成功响应
 
@@ -551,9 +535,16 @@
 
 ### 请求
 
-将路径中的 `{id}` 替换为商品组 ID，例如 `/api/product-groups/d829f3a97b83102f3c2ec1257ef8264b/delete`。无需请求体。
+将路径中的 `{id}` 替换为商品组 ID，例如 `/api/product-groups/d829f3a97b83102f3c2ec1257ef8264b/delete`。客户端须先提示将永久删除该组所有月份、所有渠道的目标。用户确认后提交 JSON。
 
-已保存的月度快照和销售记录均保留。
+```json
+{
+  "group_name": "智能哑铃",
+  "confirm_delete_targets": true
+}
+```
+
+缺少确认返回 400，名称与当前组名不一致返回 409 `GROUP_LIST_CHANGED`。商品组和对应的全部月度目标在同一个事务中删除，保留原始销售数据。
 
 ### 成功响应
 
@@ -577,6 +568,7 @@ HTTP 204，无响应体。
 {
   "month": "2026-12",
   "available_months": [],
+  "orphan_targets": [],
   "items": [
     {
       "channel_level2": "米家",
@@ -622,7 +614,7 @@ HTTP 204，无响应体。
 
 `month` 必填，格式为 `YYYY-MM`。使用列表返回的 `channel_level2`、商品组 `group_id` 和 `group_name` 定位。首次设置须提供四项指标，后续可只传变更项。目标必须是非负数字字符串。每批至少一条，默认最多 10000 条，请求体上限 1 MiB。禁止重复组合及 SO、SI。成功返回本次提交的记录，包含各行全部四个指标。
 
-从已有月份生成新目标时，先请求来源月和目标月，按 `group_id` 和 `channel_level2` 匹配，以目标月的名称和来源月已配置的指标生成可编辑草稿。保存时传目标月并附加 `"create_only": true`。如果该月已有任何目标，返回 409 `TARGET_MONTH_EXISTS`，整批取消。普通编辑可省略该字段。首次保存时一并固定当月商品组名称、成员和渠道组合，后续修改指标只影响该月。
+从已有月份生成新目标时，先请求来源月和目标月，按 `group_id` 和 `channel_level2` 匹配，以目标月的名称和来源月已配置的指标生成可编辑草稿。保存时传目标月并附加 `"create_only": true`。如果该月已有任何目标，返回 409 `TARGET_MONTH_EXISTS`，整批取消。普通编辑可省略该字段。修改目标只影响该月。各月显示当前成员对应的真实渠道，并保留该组当月已有目标的渠道。新增组合需补齐目标后才能查看达成预览。
 
 局部更新示例
 
@@ -678,7 +670,7 @@ HTTP 204，无响应体。
 米家,智能哑铃,20,2000,24,2200
 ```
 
-按二级渠道和商品组原始名称精确匹配，不传商品组 ID。重复、重名、未知或不匹配的组合会使整批失败。返回导入行数、新增数、更新数和完成时间。需要最新列表时重新请求 `GET /api/targets?month=2026-12`。
+按二级渠道和该月设置目标页返回的商品组名称精确匹配，不传商品组 ID。商品组改名后请重新导出模板。重复、重名、未知或不匹配的组合会使整批失败。返回导入行数、新增数、更新数和完成时间。需要最新列表时重新请求 `GET /api/targets?month=2026-12`。
 
 ### 成功响应
 
@@ -705,7 +697,7 @@ HTTP 204，无响应体。
 }
 ```
 
-请求体上限 16 KiB。只使用所选月份的目标和商品组快照，实际销售数据查询时计算。未设置目标时不沿用其他月份。商品组多选由前端处理。`total_count` 统计真实渠道与商品组组合数，`unset_count` 为未设目标的组合数。`status` 为 `empty`（无组合）、`incomplete`（有未设置项）或 `ready`（已配齐）。前两种状态返回 `items=[]`。
+请求体上限 16 KiB。按所选月份的目标和当前商品组成员计算，组名和顺序与设置目标页一致，实际销售数据查询时计算。未设置目标时不沿用其他月份。商品组多选由前端处理。`total_count` 统计真实渠道与商品组组合数，`unset_count` 为未设目标的组合数。`status` 为 `empty`（无组合）、`incomplete`（有未设置项）或 `ready`（已配齐）。前两种状态返回 `items=[]`。
 
 `items[].channels[]` 包含真实二级渠道和 SO、SI 汇总，`name` 是显示名称，`type` 分别为 `channel`、`so` 或 `si`。每个指标含目标、实际、环比和同比。无销售数据的值按零计算。`achieved` 表示实际是否达到目标。目标为零且实际非负时达成率为 `"100.00"`，实际为负则为 `null`。
 
@@ -736,6 +728,7 @@ HTTP 204，无响应体。
   },
   "previous_month": "2026-11",
   "status": "incomplete",
+  "orphan_targets": [],
   "time_progress": {
     "elapsed_days": 19,
     "total_days": 31,
@@ -917,6 +910,7 @@ HTTP 204，无响应体。
   },
   "previous_month": "2026-11",
   "status": "ready",
+  "orphan_targets": [],
   "time_progress": {
     "elapsed_days": 19,
     "total_days": 31,
@@ -1018,6 +1012,22 @@ HTTP 204，无响应体。
 
 按展示顺序提交所有商品组 ID，每个 ID 只能出现一次。空数组、空 ID、重复 ID 或额外字段返回 400。缺失或未知 ID 返回 409，需刷新列表再排序。服务器在同一个写事务内核对完整集合并按数组顺序生成唯一的正整数。成功返回 204，无响应体。并发保存相同商品组集合时，以最后一次成功提交的顺序为准。
 
+<a id="api-22"></a>
+
+## 22. 清理失效月度目标
+
+`GET /api/targets` 与 `POST /api/targets/preview` 在响应中返回 `orphan_targets`，例如 `[{"month":"2026-12","rows":3}]`。该列表按月份倒序统计所有月份的失效目标，无异常时返回空数组。两个查询均为只读，失效行不参与模板、目标和达成率计算。
+
+`POST /api/targets/cleanup` · super，无需请求体。
+
+设置目标或达成预览检测到失效目标时，super 页面自动发起清理，其他账号只读提示。服务端在写事务内重新判断商品组 ID 是否存在，删除所有月份中 ID 不存在的目标。商品组改名、成员调整和渠道变化不会触发删除。删除后重建的同名组具有新 ID，旧组的目标会被清理。清理不修改销售数据。
+
+成功返回 HTTP 200 和实际删除条数，重复执行无剩余失效目标时返回 0。
+
+```json
+{"deleted_rows": 3}
+```
+
 ## 错误响应
 
 按 `error.code` 处理分支，`error.message` 可供界面展示。只有新增日期冲突才带 `conflict_dates`。
@@ -1040,7 +1050,7 @@ HTTP 204，无响应体。
 | 400 | VALIDATION_ERROR | JSON 或参数校验失败、文件内容不符合要求 |
 | 400 | SQL_EXECUTION_ERROR | SQL 执行失败 |
 | 404 | ACCOUNT_NOT_FOUND | 普通账号不存在 |
-| 409 | GROUP_LIST_CHANGED | 商品组列表已变动，请刷新后重新排序 |
+| 409 | GROUP_LIST_CHANGED | 商品组列表或待删除组名已变动，请刷新后重新确认 |
 | 409 | ACCOUNT_EXISTS | 账号已存在 |
 | 401 | UNAUTHENTICATED | 未登录或会话失效 |
 | 401 | INVALID_CREDENTIALS | 账号或密码错误 |

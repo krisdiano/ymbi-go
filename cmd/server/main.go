@@ -82,9 +82,6 @@ func run() error {
 		query.Token = c.SQL.Token
 	}
 	svc := &service.Service{Store: db, Location: zone}
-	if err = svc.InitializeTargetCatalogs(context.Background()); err != nil {
-		return err
-	}
 	router := app.Router(c, svc, auth, query)
 	server := &http.Server{Addr: net.JoinHostPort(c.Server.Host, strconv.Itoa(c.Server.Port)), Handler: router, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: c.Server.Read, WriteTimeout: c.Server.Write}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

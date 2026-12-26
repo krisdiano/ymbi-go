@@ -75,13 +75,3 @@ func Missing(days []string) []string {
 	}
 	return result
 }
-
-func Excluded(scope string) string {
-	switch scope {
-	case "so":
-		return "京东"
-	case "si":
-		return "京东（SO）"
-	}
-	return ""
-}
