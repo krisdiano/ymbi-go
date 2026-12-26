@@ -102,7 +102,6 @@ type SalesReader interface {
 	ByProduct(Filter) ([]Summary, error)
 	ByMonthChannel(Filter) ([]Summary, error)
 	ByDayChannel(Filter) ([]Summary, error)
-	ByChannel(Filter) ([]Summary, error)
 }
 
 type OrphanMonth struct {

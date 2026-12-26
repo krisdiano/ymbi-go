@@ -47,9 +47,11 @@ func trendProducts(groups []domain.Group, selected []string) ([]string, error) {
 	return slices.Sorted(maps.Keys(products)), nil
 }
 
-// Resolve group members and read both periods in one consistent transaction.
-func (s *Service) trendRows(ctx context.Context, span domain.Range, groupIDs []string, previous *domain.Range) ([]domain.Summary, []domain.Summary, error) {
-	var rows, base []domain.Summary
+// Resolve group members and read the requested range in one transaction.
+func (s *Service) trendRows(ctx context.Context, span domain.Range, groupIDs []string,
+	query func(domain.Reader, domain.Filter) ([]domain.Summary, error),
+) ([]domain.Summary, error) {
+	var rows []domain.Summary
 	err := s.Store.Read(ctx, func(r domain.Reader) error {
 		groups, err := r.Groups()
 		if err != nil {
@@ -63,20 +65,10 @@ func (s *Service) trendRows(ctx context.Context, span domain.Range, groupIDs []s
 		if len(ids) == 0 {
 			return nil
 		}
-		f := domain.Filter{Range: span, IDs: ids}
-		if previous == nil {
-			rows, err = r.ByMonthChannel(f)
-			return err
-		}
-		rows, err = r.ByDayChannel(f)
-		if err != nil {
-			return err
-		}
-		f.Range = *previous
-		base, err = r.ByChannel(f)
+		rows, err = query(r, domain.Filter{Range: span, IDs: ids})
 		return err
 	})
-	return rows, base, err
+	return rows, err
 }
 
 type channelTotals struct {
@@ -158,7 +150,7 @@ func trendPoint(bucket trendBreakdown, names []string) (channelTotals, []trendCh
 }
 
 func (s *Service) Trends(ctx context.Context, span domain.Range, ids []string) (object, error) {
-	rows, _, err := s.trendRows(ctx, span, ids, nil)
+	rows, err := s.trendRows(ctx, span, ids, domain.Reader.ByMonthChannel)
 	if err != nil {
 		return nil, err
 	}
@@ -188,32 +180,19 @@ type dayPoint struct {
 	Channels []trendChannel `json:"channels"`
 }
 
-func (s *Service) DailyTrends(ctx context.Context, span domain.Range, ids []string, previous *domain.Range) (object, error) {
+func (s *Service) DailyTrends(ctx context.Context, span domain.Range, ids []string) (object, error) {
 	if len(ids) == 0 {
 		return nil, domain.Invalid("请至少选择一个商品组。")
 	}
-	if previous == nil {
-		previous = &domain.Range{Start: span.Start.AddDate(0, 0, -module.Days(span)), End: span.Start.AddDate(0, 0, -1)}
-	}
-	rows, base, err := s.trendRows(ctx, span, ids, previous)
+	rows, err := s.trendRows(ctx, span, ids, domain.Reader.ByDayChannel)
 	if err != nil {
 		return nil, err
 	}
 	index, totals := indexTrends(rows)
-	_, prior := indexTrends(base)
-	// A channel with sales only in the prior period still needs a decline card.
-	for name := range prior {
-		if _, ok := totals[name]; !ok {
-			totals[name] = channelTotals{}
-		}
-	}
 	names := slices.Sorted(maps.Keys(totals))
-	now, before := totals.split(names), prior.split(names)
-	summary := make([]object, 0, len(now))
-	for i, v := range now {
-		prev := before[i]
-		growth := metrics(func(j int) any { return module.Growth(v.values[j], prev.values[j]) })
-		summary = append(summary, object{"name": v.name, "type": v.kind, "metrics": values(v.values), "previous": values(prev.values), "growth": growth})
+	summary := make([]object, 0, len(names)+3)
+	for _, v := range totals.split(names) {
+		summary = append(summary, object{"name": v.name, "type": v.kind, "metrics": values(v.values)})
 	}
 	items := make([]dayPoint, 0, module.Days(span))
 	for d := span.Start; !d.After(span.End); d = d.AddDate(0, 0, 1) {
@@ -221,5 +200,5 @@ func (s *Service) DailyTrends(ctx context.Context, span domain.Range, ids []stri
 		total, channels := trendPoint(index[date], names)
 		items = append(items, dayPoint{Date: date, Records: total.records, Metrics: values(total.values), Channels: channels})
 	}
-	return object{"previous": object{"start_date": previous.Start.Format(time.DateOnly), "end_date": previous.End.Format(time.DateOnly)}, "items": items, "summary": summary}, nil
+	return object{"items": items, "summary": summary}, nil
 }

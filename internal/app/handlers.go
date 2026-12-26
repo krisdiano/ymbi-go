@@ -123,8 +123,7 @@ func (a *API) trends(c *gin.Context) (any, error) {
 		StartMonth  string `json:"start_month"`
 		EndMonth    string `json:"end_month"`
 		dateRangeInput
-		Previous *dateRangeInput `json:"previous"`
-		GroupIDs []string        `json:"group_ids"`
+		GroupIDs []string `json:"group_ids"`
 	}
 	in.Granularity = "month"
 	in.GroupIDs = []string{}
@@ -146,13 +145,9 @@ func (a *API) trends(c *gin.Context) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		custom, err := a.comparisons(comparisonInput{Previous: in.Previous})
-		if err != nil {
-			return nil, err
-		}
-		return a.svc.DailyTrends(c.Request.Context(), span, in.GroupIDs, custom.Previous)
+		return a.svc.DailyTrends(c.Request.Context(), span, in.GroupIDs)
 	case "month":
-		if in.Start != "" || in.End != "" || in.Previous != nil {
+		if in.Start != "" || in.End != "" {
 			return nil, domain.Invalid("月度趋势请使用起止月份。")
 		}
 		span, err := a.parseRange(in.StartMonth, in.EndMonth, module.Month)

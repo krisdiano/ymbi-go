@@ -93,11 +93,6 @@ func (r *repo) ByDayChannel(f domain.Filter) ([]domain.Summary, error) {
 		func(v *domain.Summary) []any { return []any{&v.Bucket, &v.Secondary} })
 }
 
-func (r *repo) ByChannel(f domain.Filter) ([]domain.Summary, error) {
-	return r.aggregate(f, "coalesce(channel_level2,'')",
-		func(v *domain.Summary) []any { return []any{&v.Secondary} })
-}
-
 func (r *repo) aggregate(f domain.Filter, keys string, destinations func(*domain.Summary) []any) ([]domain.Summary, error) {
 	where, args, err := condition(f)
 	if err != nil {
