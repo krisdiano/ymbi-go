@@ -185,6 +185,28 @@ with tempfile.TemporaryDirectory() as temp:
         assert [(c['type'],c['metrics']['net_valid_quantity']) for c in subset['channels']]==[('channel','-2'),('so','0'),('si','-2')]
         assert all(set(c)=={'type','name','metrics','records'} for c in september['channels'])
 
+        daily=dict(granularity='day',start_date='2026-09-10',end_date='2026-09-11',group_ids=[group_id, group_ids['p2']])
+        for invalid in (dict(group_ids=[]),dict(group_ids=None),dict(group_ids=['missing']),dict(start_date='2026-09-12'),
+                        dict(granularity='week'),dict(start_month='2026-09'),dict(previous=dict(start_date='2026-09-05'))):
+            assert call(query,dict(daily,**invalid))[0]==400,invalid
+        assert call(query,{k:v for k,v in daily.items() if k!='group_ids'})[0]==400
+        status,daily_result=call(query,daily,opener=admin_client)
+        assert status==200,daily_result
+        assert daily_result['previous']==dict(start_date='2026-09-08',end_date='2026-09-09')
+        def quantity(row):return row['metrics']['net_valid_quantity']
+        assert [quantity(item) for item in daily_result['items']]==['7','-2']
+        assert [quantity(item) for item in daily_result['summary']]==['5','-2','7','7','5']
+        assert daily_result['summary'][0]['growth']['net_valid_quantity']=='66.67',daily_result
+        assert daily_result['summary'][1]['growth']['net_valid_quantity'] is None
+        assert [quantity(c) for c in daily_result['items'][1]['channels']]==['-2','0','0','-2']
+        one=call(query,dict(daily,start_date='2026-09-12',end_date='2026-09-12'))[1]
+        assert one['summary'][1]['name']=='京东' and quantity(one['summary'][1])=='0'
+        custom_days=call(query,dict(daily,group_ids=[group_id],start_date='2026-09-09',
+            previous=dict(start_date='2026-09-06',end_date='2026-09-07')))[1]
+        assert [quantity(day) for day in custom_days['items']]==['0','7','0']
+        assert custom_days['summary'][0]['previous']['net_valid_quantity']=='6'
+        assert len(custom_days['summary'])==4
+        print('PASS: group daily trends, channel gaps, required selection, virtual totals and comparisons')
         def order():
             return [item['id'] for item in call('/api/product-groups')[1]['items']]
         def reorder(ids,opener=super_client):

@@ -30,7 +30,7 @@
 | 5 | [数据概览](#api-5) | `GET /api/overview` | 登录 |
 | 6 | [商品和渠道候选项](#api-6) | `GET /api/dimensions` | 登录 |
 | 7 | [经营数据分析](#api-7) | `POST /api/analysis/query` | 登录 |
-| 8 | [月度趋势](#api-8) | `POST /api/trends/query` | 登录 |
+| 8 | [日度与月度趋势](#api-8) | `POST /api/trends/query` | 登录 |
 | 9 | [商品组列表](#api-9) | `GET /api/product-groups` | 登录 |
 | 10 | [新增或更新商品组](#api-10) | `POST /api/product-groups` | super |
 | 11 | [删除商品组](#api-11) | `POST /api/product-groups/{id}/delete` | super |
@@ -419,11 +419,30 @@
 
 <a id="api-8"></a>
 
-## 8. 月度趋势
+## 8. 日度与月度趋势
 
 `POST /api/trends/query` · 登录
 
-### 请求
+### 日度趋势
+
+```json
+{
+  "granularity": "day",
+  "start_date": "2026-11-01",
+  "end_date": "2026-11-30",
+  "group_ids": ["d829f3a97b83102f3c2ec1257ef8264b"]
+}
+```
+
+`day` 必须选择至少一个有效商品组。按当前组成员的商品 ID 去重，统计全部真实二级渠道。查询和环比时段均含首尾，各自遵守 `max_analysis_days`。环比默认紧邻查询起点向前取相同天数，包括选择完整月份时。可传 `"previous":{"start_date":"2026-10-01","end_date":"2026-10-31"}` 指定其他时段。不可混用日、月参数。
+
+- `previous` 返回实际使用的环比起止日期。
+- `items[]` 按日升序，含 `date`、`records`、`metrics` 和 `channels`。后两项结构与月度趋势相同。以两段时间内渠道的并集为准，缺失日期和渠道补零。
+- `summary[]` 第一行为合计（`type=total`），之后依次与每天的 `channels` 对应，真实二级渠道在前，SO、SI 在后。每行包含 `name`、`type`、`metrics`（本期累计）、`previous`（上期累计）和 `growth`（环比）。四个指标的环比均以百分数字符串返回，上期为零时返回 `null`。SO、SI 不重复计入合计。
+
+### 月度趋势请求
+
+省略 `granularity` 或传 `"month"` 使用月度趋势。
 
 ```json
 {

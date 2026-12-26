@@ -119,10 +119,14 @@ func (a *API) analysis(c *gin.Context) (any, error) {
 
 func (a *API) trends(c *gin.Context) (any, error) {
 	var in struct {
-		Start    string   `json:"start_month"`
-		End      string   `json:"end_month"`
-		GroupIDs []string `json:"group_ids"`
+		Granularity string `json:"granularity"`
+		StartMonth  string `json:"start_month"`
+		EndMonth    string `json:"end_month"`
+		dateRangeInput
+		Previous *dateRangeInput `json:"previous"`
+		GroupIDs []string        `json:"group_ids"`
 	}
+	in.Granularity = "month"
 	in.GroupIDs = []string{}
 	if err := bind(c, &in, 65536); err != nil {
 		return nil, err
@@ -130,11 +134,35 @@ func (a *API) trends(c *gin.Context) (any, error) {
 	if !valid(in.GroupIDs) || len(in.GroupIDs) > a.cfg.Query.Products {
 		return nil, domain.Invalid("商品组列表无效或超过数量限制。")
 	}
-	span, err := a.parseRange(in.Start, in.End, module.Month)
-	if err != nil {
-		return nil, err
+	switch in.Granularity {
+	case "day":
+		if in.StartMonth != "" || in.EndMonth != "" {
+			return nil, domain.Invalid("日度趋势请使用起止日期。")
+		}
+		if len(in.GroupIDs) == 0 {
+			return nil, domain.Invalid("请至少选择一个商品组。")
+		}
+		span, err := a.parseRange(in.Start, in.End, time.DateOnly)
+		if err != nil {
+			return nil, err
+		}
+		custom, err := a.comparisons(comparisonInput{Previous: in.Previous})
+		if err != nil {
+			return nil, err
+		}
+		return a.svc.DailyTrends(c.Request.Context(), span, in.GroupIDs, custom.Previous)
+	case "month":
+		if in.Start != "" || in.End != "" || in.Previous != nil {
+			return nil, domain.Invalid("月度趋势请使用起止月份。")
+		}
+		span, err := a.parseRange(in.StartMonth, in.EndMonth, module.Month)
+		if err != nil {
+			return nil, err
+		}
+		return a.svc.Trends(c.Request.Context(), span, in.GroupIDs)
+	default:
+		return nil, domain.Invalid("时间粒度无效。")
 	}
-	return a.svc.Trends(c.Request.Context(), span, in.GroupIDs)
 }
 
 func (a *API) preview(c *gin.Context) (any, error) {

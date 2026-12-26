@@ -47,8 +47,9 @@ func trendProducts(groups []domain.Group, selected []string) ([]string, error) {
 	return slices.Sorted(maps.Keys(products)), nil
 }
 
-func (s *Service) Trends(ctx context.Context, span domain.Range, groupIDs []string) (object, error) {
-	var rows []domain.Summary
+// Resolve group members and read both periods in one consistent transaction.
+func (s *Service) trendRows(ctx context.Context, span domain.Range, groupIDs []string, previous *domain.Range) ([]domain.Summary, []domain.Summary, error) {
+	var rows, base []domain.Summary
 	err := s.Store.Read(ctx, func(r domain.Reader) error {
 		groups, err := r.Groups()
 		if err != nil {
@@ -58,18 +59,24 @@ func (s *Service) Trends(ctx context.Context, span domain.Range, groupIDs []stri
 		if err != nil {
 			return err
 		}
-		// An empty product filter means unrestricted sales in the repository.
+		// An empty product filter would include ungrouped products.
 		if len(ids) == 0 {
 			return nil
 		}
-		rows, err = r.ByMonthChannel(domain.Filter{Range: span, IDs: ids})
+		f := domain.Filter{Range: span, IDs: ids}
+		if previous == nil {
+			rows, err = r.ByMonthChannel(f)
+			return err
+		}
+		rows, err = r.ByDayChannel(f)
+		if err != nil {
+			return err
+		}
+		f.Range = *previous
+		base, err = r.ByChannel(f)
 		return err
 	})
-	if err != nil {
-		return nil, err
-	}
-	current := time.Now().In(s.Location).Format(module.Month)
-	return object{"items": trendMonths(span, rows, current)}, nil
+	return rows, base, err
 }
 
 type channelTotals struct {
@@ -82,14 +89,26 @@ func (t *channelTotals) add(other channelTotals) {
 	module.Add(&t.values, other.values)
 }
 
-func (t channelTotals) channel(name, kind string) trendChannel {
-	return trendChannel{Name: name, Type: kind, Records: t.records, Metrics: values(t.values)}
+type trendValue struct {
+	name, kind string
+	channelTotals
 }
 
-func trendMonths(span domain.Range, rows []domain.Summary, current string) []monthPoint {
-	type key struct{ month, channel string }
-	index := map[key]channelTotals{}
-	names := map[string]bool{}
+func (v trendValue) result() trendChannel {
+	return trendChannel{Name: v.name, Type: v.kind, Records: v.records, Metrics: values(v.values)}
+}
+
+type trendBreakdown map[string]channelTotals
+
+func (b trendBreakdown) add(name string, value channelTotals) {
+	t := b[name]
+	t.add(value)
+	b[name] = t
+}
+
+func indexTrends(rows []domain.Summary) (map[string]trendBreakdown, trendBreakdown) {
+	index := map[string]trendBreakdown{}
+	totals := trendBreakdown{}
 	for _, row := range rows {
 		name := row.Secondary
 		if strings.TrimSpace(name) == "" {
@@ -98,14 +117,54 @@ func trendMonths(span domain.Range, rows []domain.Summary, current string) []mon
 		if !realChannel(name) {
 			continue
 		}
-		names[name] = true
-		k := key{row.Month, name}
-		t := index[k]
-		t.add(channelTotals{records: row.Records, values: row.Values})
-		index[k] = t
+		if index[row.Bucket] == nil {
+			index[row.Bucket] = trendBreakdown{}
+		}
+		t := channelTotals{records: row.Records, values: row.Values}
+		index[row.Bucket].add(name, t)
+		totals.add(name, t)
 	}
-	// The union across the full range keeps channel positions stable in zero-filled months.
-	ordered := slices.Sorted(maps.Keys(names))
+	return index, totals
+}
+
+// Calculate virtual channels from real channels only. Keep the same row order
+// for each bucket so missing dates and channels have explicit zero values.
+func (b trendBreakdown) split(names []string) []trendValue {
+	rows := make([]trendValue, 1, len(names)+3)
+	rows[0] = trendValue{name: "合计", kind: "total"}
+	for _, name := range names {
+		rows[0].add(b[name])
+		rows = append(rows, trendValue{name, "channel", b[name]})
+	}
+	for _, v := range module.VirtualChannels() {
+		var sum channelTotals
+		for _, name := range names {
+			if name != v.Exclude {
+				sum.add(b[name])
+			}
+		}
+		rows = append(rows, trendValue{v.Name, v.Type, sum})
+	}
+	return rows
+}
+
+func trendPoint(bucket trendBreakdown, names []string) (channelTotals, []trendChannel) {
+	rows := bucket.split(names)
+	channels := make([]trendChannel, 0, len(rows)-1)
+	for _, v := range rows[1:] {
+		channels = append(channels, v.result())
+	}
+	return rows[0].channelTotals, channels
+}
+
+func (s *Service) Trends(ctx context.Context, span domain.Range, ids []string) (object, error) {
+	rows, _, err := s.trendRows(ctx, span, ids, nil)
+	if err != nil {
+		return nil, err
+	}
+	index, totals := indexTrends(rows)
+	names := slices.Sorted(maps.Keys(totals))
+	current := time.Now().In(s.Location).Format(module.Month)
 	items := make([]monthPoint, 0, module.Months(span))
 	for d := span.Start; !d.After(span.End); d = d.AddDate(0, 1, 0) {
 		month := d.Format(module.Month)
@@ -116,23 +175,51 @@ func trendMonths(span domain.Range, rows []domain.Summary, current string) []mon
 		case month > current:
 			status = "future"
 		}
-		var total channelTotals
-		channels := make([]trendChannel, 0, len(ordered)+2)
-		for _, name := range ordered {
-			t := index[key{month, name}]
-			total.add(t)
-			channels = append(channels, t.channel(name, "channel"))
-		}
-		for _, v := range module.VirtualChannels() {
-			var sum channelTotals
-			for _, name := range ordered {
-				if name != v.Exclude {
-					sum.add(index[key{month, name}])
-				}
-			}
-			channels = append(channels, sum.channel(v.Name, v.Type))
-		}
+		total, channels := trendPoint(index[month], names)
 		items = append(items, monthPoint{Month: month, Records: total.records, Status: status, Metrics: values(total.values), Channels: channels})
 	}
-	return items
+	return object{"items": items}, nil
+}
+
+type dayPoint struct {
+	Date     string         `json:"date"`
+	Records  int64          `json:"records"`
+	Metrics  object         `json:"metrics"`
+	Channels []trendChannel `json:"channels"`
+}
+
+func (s *Service) DailyTrends(ctx context.Context, span domain.Range, ids []string, previous *domain.Range) (object, error) {
+	if len(ids) == 0 {
+		return nil, domain.Invalid("请至少选择一个商品组。")
+	}
+	if previous == nil {
+		previous = &domain.Range{Start: span.Start.AddDate(0, 0, -module.Days(span)), End: span.Start.AddDate(0, 0, -1)}
+	}
+	rows, base, err := s.trendRows(ctx, span, ids, previous)
+	if err != nil {
+		return nil, err
+	}
+	index, totals := indexTrends(rows)
+	_, prior := indexTrends(base)
+	// A channel with sales only in the prior period still needs a decline card.
+	for name := range prior {
+		if _, ok := totals[name]; !ok {
+			totals[name] = channelTotals{}
+		}
+	}
+	names := slices.Sorted(maps.Keys(totals))
+	now, before := totals.split(names), prior.split(names)
+	summary := make([]object, 0, len(now))
+	for i, v := range now {
+		prev := before[i]
+		growth := metrics(func(j int) any { return module.Growth(v.values[j], prev.values[j]) })
+		summary = append(summary, object{"name": v.name, "type": v.kind, "metrics": values(v.values), "previous": values(prev.values), "growth": growth})
+	}
+	items := make([]dayPoint, 0, module.Days(span))
+	for d := span.Start; !d.After(span.End); d = d.AddDate(0, 0, 1) {
+		date := d.Format(time.DateOnly)
+		total, channels := trendPoint(index[date], names)
+		items = append(items, dayPoint{Date: date, Records: total.records, Metrics: values(total.values), Channels: channels})
+	}
+	return object{"previous": object{"start_date": previous.Start.Format(time.DateOnly), "end_date": previous.End.Format(time.DateOnly)}, "items": items, "summary": summary}, nil
 }

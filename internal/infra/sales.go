@@ -85,7 +85,17 @@ func (r *repo) ByProduct(f domain.Filter) ([]domain.Summary, error) {
 
 func (r *repo) ByMonthChannel(f domain.Filter) ([]domain.Summary, error) {
 	return r.aggregate(f, "strftime(biz_date,'%Y-%m'),coalesce(channel_level2,'')",
-		func(v *domain.Summary) []any { return []any{&v.Month, &v.Secondary} })
+		func(v *domain.Summary) []any { return []any{&v.Bucket, &v.Secondary} })
+}
+
+func (r *repo) ByDayChannel(f domain.Filter) ([]domain.Summary, error) {
+	return r.aggregate(f, "biz_date::VARCHAR,coalesce(channel_level2,'')",
+		func(v *domain.Summary) []any { return []any{&v.Bucket, &v.Secondary} })
+}
+
+func (r *repo) ByChannel(f domain.Filter) ([]domain.Summary, error) {
+	return r.aggregate(f, "coalesce(channel_level2,'')",
+		func(v *domain.Summary) []any { return []any{&v.Secondary} })
 }
 
 func (r *repo) aggregate(f domain.Filter, keys string, destinations func(*domain.Summary) []any) ([]domain.Summary, error) {

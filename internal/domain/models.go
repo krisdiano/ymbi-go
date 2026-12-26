@@ -64,7 +64,7 @@ type Filter struct {
 type Summary struct {
 	Channel
 	Product
-	Month   string
+	Bucket  string
 	Records int64
 	Values  Metrics
 }
@@ -101,6 +101,8 @@ type SalesReader interface {
 	Coverage(Filter) (int64, error)
 	ByProduct(Filter) ([]Summary, error)
 	ByMonthChannel(Filter) ([]Summary, error)
+	ByDayChannel(Filter) ([]Summary, error)
+	ByChannel(Filter) ([]Summary, error)
 }
 
 type OrphanMonth struct {
