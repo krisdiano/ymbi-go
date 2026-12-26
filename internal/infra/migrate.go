@@ -22,8 +22,29 @@ func initializeSchema(db *sqlx.DB) error {
 			return err
 		}
 	}
+	var legacyGroups bool
+	err = tx.Get(&legacyGroups, `SELECT count(*) > 0 AND count(*) FILTER (WHERE column_name='priority') = 0
+  FROM information_schema.columns WHERE table_catalog=current_database()
+  AND table_schema=current_schema() AND table_name='product_groups'`)
+	if err != nil {
+		return err
+	}
+	if legacyGroups {
+		if _, err = tx.Exec("ALTER TABLE product_groups RENAME TO product_groups_legacy"); err != nil {
+			return err
+		}
+	}
 	if _, err = tx.Exec(schema); err != nil {
 		return err
+	}
+	if legacyGroups {
+		if _, err = tx.Exec(`INSERT INTO product_groups(id,name,members,priority)
+ SELECT id,name,members,row_number() OVER (ORDER BY name,id) FROM product_groups_legacy`); err != nil {
+			return err
+		}
+		if _, err = tx.Exec("DROP TABLE product_groups_legacy"); err != nil {
+			return err
+		}
 	}
 	if legacy {
 		if _, err = tx.Exec(`INSERT INTO monthly_targets

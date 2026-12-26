@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"maps"
 	"slices"
+	"strings"
 
 	"github.com/krisdiano/ymbi-go/internal/domain"
 )
@@ -91,6 +92,29 @@ func (s *Service) SaveGroup(ctx context.Context, g domain.Group) (domain.Group, 
 		return w.SaveGroup(g)
 	})
 	return g, err
+}
+
+func (s *Service) ReorderGroups(ctx context.Context, ids []string) error {
+	if len(ids) == 0 {
+		return domain.Invalid("请提交完整的商品组顺序。")
+	}
+	seen := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		if strings.TrimSpace(id) == "" || seen[id] {
+			return domain.Invalid("商品组 ID 不能为空或重复。")
+		}
+		seen[id] = true
+	}
+	return s.Store.Write(ctx, func(w domain.Writer) error {
+		groups, err := w.Groups()
+		if err != nil {
+			return err
+		}
+		if len(groups) != len(ids) || slices.ContainsFunc(groups, func(g domain.Group) bool { return !seen[g.ID] }) {
+			return domain.Fail("GROUP_LIST_CHANGED", "商品组列表已变化，请刷新后重新排序。")
+		}
+		return w.ReorderGroups(ids)
+	})
 }
 
 func (s *Service) DeleteGroup(ctx context.Context, id string) error {

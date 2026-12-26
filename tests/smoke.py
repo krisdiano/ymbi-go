@@ -176,6 +176,24 @@ with tempfile.TemporaryDirectory() as temp:
             assert status==200,group
             group_ids[product_id]=group['id']
         group_id=group_ids['0060444']
+        def order():
+            return [item['id'] for item in call('/api/product-groups')[1]['items']]
+        def reorder(ids,opener=super_client):
+            return call('/api/product-groups/reorder',dict(group_ids=ids),opener)
+        original=list(group_ids.values())
+        assert order()==original
+        assert reorder(original,admin_client)[0]==403
+        assert call('/api/auth/login',reset,viewer)[0]==200
+        assert reorder(original,viewer)[0]==403
+        assert reorder(original,client())[0]==401
+        assert call('/api/product-groups/reorder',dict(group_ids=original,priority=1))[0]==400
+        for ids,code in [(None,400),([],400),([group_id,group_id],400),([group_id],409),([group_id,'missing'],409),([group_id,None],400),(original+['x'],409)]:
+            assert reorder(ids)[0]==code,ids
+            assert order()==original
+        for ids in [original[::-1],original[::-1],original]:
+            status,result=reorder(ids)
+            assert status==204 and order()==ids,(ids,status,result,order())
+        print('PASS: group order, duplicate/stale ID rejection, authorization, repeated swaps')
         assert call('/api/product-groups',{'id':group_id,'name':'不应修改','members':[{'id':'0060444','name':prod_name}]},opener=admin_client)[0]==403
         assert call(f'/api/product-groups/{group_id}/delete',{},opener=admin_client)[0]==403
         assert next(group for group in call('/api/product-groups',opener=admin_client)[1]['items'] if group['id']==group_id)['name']==group_names['0060444']
@@ -336,7 +354,13 @@ with tempfile.TemporaryDirectory() as temp:
         assert call('/api/targets?month=2026-09')[1]['items']==source['items']
         preview=call('/api/targets/preview',{'month':'2027-01'})[1]
         assert preview['status']=='ready' and next(g for g in preview['items'] if g['id']==draft[0]['group_id'])['channels'][0]['metrics']['net_valid_quantity']['target']=='811',preview
+        assert [g['id'] for g in preview['items']]==original
+        assert reorder(original[::-1])[0]==204
+        preview['items'].reverse()
+        assert call('/api/targets/preview',{'month':'2027-01'})[1]==preview
         assert call('/api/product-groups',{'id':group_id,'name':'新名称','members':[{'id':'0060444','name':prod_name}]},opener=super_client)[0]==200
+        assert order()==original[::-1]
+        assert reorder(original)[0]==204
         assert call(f'/api/product-groups/{group_id}/delete',{},opener=super_client)[0]==204
         assert call('/api/targets?month=2026-09')[1]['items']==source['items']
         assert call('/api/targets/preview',{'month':'2027-01'})[1]==preview

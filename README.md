@@ -1,13 +1,14 @@
 # YMBI Go
 
-Go 1.25.5、Gin、sqlx 和 DuckDB。模块路径为 `github.com/krisdiano/ymbi-go`。提供 20 个 HTTP 接口，沿用 DuckDB 和 Nginx 的 `/api/` 路径。接口字段有变更，必须配套发布新版 Vue 前端。进程启动时加载 YAML，配置中相对路径相对于配置文件所在目录。
+Go 1.25.5、Gin、sqlx 和 DuckDB。模块路径为 `github.com/krisdiano/ymbi-go`。提供 21 个 HTTP 接口，沿用 DuckDB 和 Nginx 的 `/api/` 路径。接口字段有变更，必须配套发布新版 Vue 前端。进程启动时加载 YAML，配置中相对路径相对于配置文件所在目录。
 
 ## 接口变更
 
 完整请求和响应示例见 [HTTP 接口手册](docs/http-api.md)。旧客户端无法直接使用新版响应。
 
 - 会话返回 `role`、`can_read`、`can_write` 和 `can_export`。销售导入结果从 `missing_dates` 判断是否有空洞。
-- `GET /api/dimensions` 统一提供商品和渠道选项。商品及商品组成员统一为 `{id, name}`。商品组列表只返回 `items`。
+- `GET /api/dimensions` 统一提供商品和渠道选项。商品及商品组成员统一为 `{id, name}`。商品组列表只返回 `items`，按优先级升序。super 在商品组管理页调整顺序后可统一保存。
+- 第一次升级时，后端在事务中按原名称和 ID 顺序为旧商品组初始化唯一正整数 `priority`。新建商品组排在末尾，编辑时保留顺序。设置目标和模板按渠道、组顺序展示，达成预览按组顺序展示。历史快照不变，已删除的组排在现有组之后。
 - 商品预览和达成预览支持分别传入 `previous`、`year_ago` 指定环比和同比日期范围。未指定的对比区间自动跟随本期，响应中的 `periods` 返回实际采用的日期。
 - 经营分析返回 `summary`、`channels[].products` 及周期信息。趋势查询用 `channels: [{level1, level2}]` 传渠道，返回 `items`，按月聚合并使用 `status` 标记月份。
 - 查询目标、保存目标、上传目标和达成预览都要求传入 `month`（`YYYY-MM`）。查询目标同时返回 `available_months`。目标保存使用 `group_id` 和 `group_name`，只返回本次提交的记录。目标导入返回统计信息，列表通过 GET 刷新。预览使用 `status`、`total_count` 和 `channels[].type`。

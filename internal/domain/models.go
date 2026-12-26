@@ -132,6 +132,7 @@ type Writer interface {
 	DeleteDays() error
 	Append() error
 	SaveGroup(Group) error
+	ReorderGroups([]string) error
 	DeleteGroup(string) error
 	SaveTarget(time.Time, Target) error
 	SaveTargetCatalog(time.Time, TargetCatalog) error

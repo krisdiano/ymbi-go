@@ -50,6 +50,7 @@ func Router(cfg config.Config, svc *service.Service, auth *service.Auth, sql ser
 	api.POST("/import", handle(a.upload))
 	api.GET("/product-groups", handle(func(c *gin.Context) (any, error) { return svc.Groups(c.Request.Context()) }))
 	api.POST("/product-groups", handle(a.saveGroup))
+	api.POST("/product-groups/reorder", handle(a.reorderGroups))
 	api.POST("/product-groups/:id/delete", handle(func(c *gin.Context) (any, error) { return nil, svc.DeleteGroup(c.Request.Context(), c.Param("id")) }))
 	api.GET("/targets", handle(a.targets))
 	api.POST("/targets", handle(a.saveTargets))
@@ -90,6 +91,7 @@ func reject(c *gin.Context, err error) {
 		"FORBIDDEN":           403,
 		"INVALID_ORIGIN":      403,
 		"TARGET_MONTH_EXISTS": 409,
+		"GROUP_LIST_CHANGED":  409,
 		"ACCOUNT_EXISTS":      409,
 		"ACCOUNT_NOT_FOUND":   404,
 		"DATE_CONFLICT":       409,

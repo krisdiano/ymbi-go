@@ -1,6 +1,7 @@
 package service
 
 import (
+	"cmp"
 	"context"
 	"maps"
 	"slices"
@@ -33,19 +34,20 @@ func loadCatalog(r domain.Reader, dims []domain.Dimension, month time.Time) (cat
 	if err != nil {
 		return c, err
 	}
+	groups, err := r.Groups()
+	if err != nil {
+		return c, err
+	}
 	if snapshot != nil {
 		c.groups, c.keys = snapshot.Groups, snapshot.Keys
 		for _, g := range c.groups {
 			c.names[g.ID] = g.Name
 		}
+		c.orderByGroups(groups)
 		for _, t := range targets {
 			c.saved[t.TargetKey] = t.Values
 		}
 		return c, nil
-	}
-	groups, err := r.Groups()
-	if err != nil {
-		return c, err
 	}
 	c.groups = groups
 	members := map[domain.Product]string{}
@@ -73,16 +75,33 @@ func loadCatalog(r domain.Reader, dims []domain.Dimension, month time.Time) (cat
 		available[t.TargetKey] = true
 		c.saved[t.TargetKey] = t.Values
 	}
-	c.keys = slices.SortedFunc(maps.Keys(available), func(a, b domain.TargetKey) int {
+	c.keys = slices.Collect(maps.Keys(available))
+	c.orderByGroups(groups)
+	return c, nil
+}
+
+// Only the display order comes from today's groups. The snapshot still owns
+// historical names, members, channels and targets.
+func (c catalog) orderByGroups(live []domain.Group) {
+	rank := make(map[string]int, len(live))
+	for i, g := range live {
+		rank[g.ID] = i
+	}
+	for _, g := range c.groups {
+		if _, ok := rank[g.ID]; !ok {
+			rank[g.ID] = len(live)
+		}
+	}
+	compare := func(a, b string) int {
+		return cmp.Or(cmp.Compare(rank[a], rank[b]), strings.Compare(c.names[a], c.names[b]), strings.Compare(a, b))
+	}
+	slices.SortFunc(c.groups, func(a, b domain.Group) int { return compare(a.ID, b.ID) })
+	slices.SortFunc(c.keys, func(a, b domain.TargetKey) int {
 		if a.Channel != b.Channel {
 			return strings.Compare(a.Channel, b.Channel)
 		}
-		if c.names[a.ID] != c.names[b.ID] {
-			return strings.Compare(c.names[a.ID], c.names[b.ID])
-		}
-		return strings.Compare(a.ID, b.ID)
+		return compare(a.ID, b.ID)
 	})
-	return c, nil
 }
 
 func (c catalog) result(keys []domain.TargetKey) object {

@@ -14,7 +14,7 @@ type member struct{ ProductId, ProductName string }
 
 func (r *repo) Groups() ([]domain.Group, error) {
 	groups := []domain.Group{}
-	rows, err := r.conn.QueryContext(r.ctx, "SELECT id,name,members::VARCHAR FROM product_groups ORDER BY name,id")
+	rows, err := r.conn.QueryContext(r.ctx, "SELECT id,name,members::VARCHAR FROM product_groups ORDER BY priority")
 	if err != nil {
 		return nil, err
 	}
@@ -46,7 +46,34 @@ func (r *repo) SaveGroup(g domain.Group) error {
 	if err != nil {
 		return err
 	}
-	return r.exec("INSERT OR REPLACE INTO product_groups(id,name,members) VALUES (?,?,?)", g.ID, g.Name, string(data))
+	return r.exec(`INSERT INTO product_groups(id,name,members,priority)
+ VALUES (?,?,?, (SELECT coalesce(max(priority),0)+1 FROM product_groups))
+ ON CONFLICT (id) DO UPDATE SET name=excluded.name,members=excluded.members`, g.ID, g.Name, string(data))
+}
+
+// Move the old ranks above the new range first. Direct swaps can violate
+// DuckDB's immediate unique constraint even if the final order is valid.
+func (r *repo) ReorderGroups(ids []string) error {
+	data, err := json.Marshal(ids)
+	if err != nil {
+		return err
+	}
+	if err = r.exec("UPDATE product_groups SET priority=priority+(SELECT max(priority) FROM product_groups)"); err != nil {
+		return err
+	}
+	res, err := r.conn.ExecContext(r.ctx, `UPDATE product_groups AS g SET priority=CAST(p.key AS BIGINT)+1
+  FROM json_each(?) AS p WHERE g.id=json_extract_string(p.value,'$')`, string(data))
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != int64(len(ids)) {
+		return errors.New("incomplete product group reorder")
+	}
+	return nil
 }
 
 func (r *repo) DeleteGroup(id string) error {

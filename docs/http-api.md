@@ -43,6 +43,7 @@
 | 18 | [新增账号](#api-18) | `POST /api/accounts` | super |
 | 19 | [重置密码](#api-19) | `POST /api/accounts/reset-password` | super |
 | 20 | [删除账号](#api-20) | `POST /api/accounts/delete` | super |
+| 21 | [调整商品组顺序](#api-21) | `POST /api/product-groups/reorder` | super |
 
 <a id="api-1"></a>
 
@@ -484,7 +485,7 @@
 
 无需请求体。
 
-`items[]` 为商品组列表。组和成员均使用 `id`、`name`。可选商品单独从 `/api/dimensions` 获取。
+`items[]` 按已保存顺序返回，不含优先级数值。组和成员均使用 `id`、`name`。可选商品单独从 `/api/dimensions` 获取。
 
 ### 成功响应
 
@@ -1005,6 +1006,18 @@ HTTP 204，无响应体。
 {"username":"report_user"}
 ```
 
+<a id="api-21"></a>
+
+## 21. 调整商品组顺序
+
+`POST /api/product-groups/reorder` · super
+
+```json
+{"group_ids":["d829f3a97b83102f3c2ec1257ef8264b","4587bfe6b74b40eb9e31bf7116a0ea34"]}
+```
+
+按展示顺序提交所有商品组 ID，每个 ID 只能出现一次。空数组、空 ID、重复 ID 或额外字段返回 400。缺失或未知 ID 返回 409，需刷新列表再排序。服务器在同一个写事务内核对完整集合并按数组顺序生成唯一的正整数。成功返回 204，无响应体。并发保存相同商品组集合时，以最后一次成功提交的顺序为准。
+
 ## 错误响应
 
 按 `error.code` 处理分支，`error.message` 可供界面展示。只有新增日期冲突才带 `conflict_dates`。
@@ -1027,6 +1040,7 @@ HTTP 204，无响应体。
 | 400 | VALIDATION_ERROR | JSON 或参数校验失败、文件内容不符合要求 |
 | 400 | SQL_EXECUTION_ERROR | SQL 执行失败 |
 | 404 | ACCOUNT_NOT_FOUND | 普通账号不存在 |
+| 409 | GROUP_LIST_CHANGED | 商品组列表已变动，请刷新后重新排序 |
 | 409 | ACCOUNT_EXISTS | 账号已存在 |
 | 401 | UNAUTHENTICATED | 未登录或会话失效 |
 | 401 | INVALID_CREDENTIALS | 账号或密码错误 |

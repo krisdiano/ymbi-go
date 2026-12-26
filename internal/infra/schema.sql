@@ -17,7 +17,8 @@ CREATE TABLE IF NOT EXISTS daily_sales (
 CREATE TABLE IF NOT EXISTS product_groups (
     id VARCHAR PRIMARY KEY,
     name VARCHAR NOT NULL,
-    members JSON NOT NULL
+    members JSON NOT NULL,
+    priority BIGINT NOT NULL UNIQUE CHECK (priority > 0)
 );
 
 CREATE TABLE IF NOT EXISTS monthly_targets (

@@ -175,6 +175,16 @@ func (a *API) preview(c *gin.Context) (any, error) {
 	return a.svc.Preview(c.Request.Context(), month, custom)
 }
 
+func (a *API) reorderGroups(c *gin.Context) (any, error) {
+	var input struct {
+		IDs []string `json:"group_ids"`
+	}
+	if err := bind(c, &input, 1<<20); err != nil {
+		return nil, err
+	}
+	return nil, a.svc.ReorderGroups(c.Request.Context(), input.IDs)
+}
+
 func (a *API) saveGroup(c *gin.Context) (any, error) {
 	var g domain.Group
 	if err := bind(c, &g, 1<<20); err != nil {
